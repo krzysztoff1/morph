@@ -1,0 +1,3 @@
+#!/bin/sh
+# The morph command line (cli/morph.ts), runnable from any folder.
+exec "${MORPH_BUN:-bun}" "$(dirname "$0")/../cli/morph.ts" "$@"

@@ -1,0 +1,16 @@
+@replace pace
+```js
+const [focus, setFocus] = useState(winner.code);
+const best = sortBy(data.pace.filter((r) => r.code === focus), "lap_time_s").slice(0, 10);
+```
+
+<Card title="Ten fastest laps" subtitle={`Driver ${focus}`}>
+  <BarChart data={best} x="lap" y="lap_time_s" format={time} />
+</Card>
+
+@insert strategy before pace
+<Card title="Tyre strategy">
+  <Table rows={data.stints} columns={[{ key: "code", label: "Driver" }, { key: "compound", label: "Tyre" }]} />
+</Card>
+
+@remove next

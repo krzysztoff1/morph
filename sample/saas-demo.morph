@@ -1,0 +1,48 @@
+@cell board
+```js
+const [country, setCountry] = useState(null);
+const plain = data.steps[0].total;
+const real = data.steps[data.steps.length - 1].total;
+```
+
+<Board title="Lumen, revenue 2025 to 2026" currency="EUR" note={`A plain sum of the price column is ${pct(plain / real - 1)} too high`} />
+<Selection label="Country" value={country} onClear={() => setCountry(null)} />
+
+@cell key_numbers
+<Row>
+  <Stat label="Revenue" value={money(real)} hint="all paid invoices" />
+  <Stat label="November 2026" value={money(data.facts[0].last_month)} delta={data.facts[0].last_month / data.facts[0].year_before - 1} deltaLabel="in a year" />
+  <Stat label="Paying customers" value={num(data.facts[0].customers)} hint="November 2026" />
+  <Stat label="Per customer" value={money(data.facts[0].last_month / data.facts[0].customers)} hint="November 2026" />
+</Row>
+<Actions items={["Add churn", "Add new customers", "Compare 2025"]} />
+
+@cell steps
+<Card title="From the plain sum to real revenue" subtitle="Total in EUR after each correction">
+  <BarChart data={data.steps} x="step" y="total" horizontal format={money} highlight="At the price people paid" />
+</Card>
+<Actions items={["As a table", "Show amounts removed", "Per month"]} />
+
+@cell trend
+<Card title="Revenue per month" subtitle="Paid invoices, by plan; December 2026 is partial">
+  <BarChart data={data.monthly} x="month" y="revenue" by="plan" stacked format={money} />
+</Card>
+<Actions items={["As lines", "By country", "Full months only"]} />
+
+@cell countries
+<Card title="Revenue per country">
+  <Donut data={data.countries} label="country" value="revenue" format={money} onSelect={setCountry} selected={country} />
+</Card>
+<Actions items={["As bars", "Count customers", "Last 12 months"]} />
+
+@cell customers
+<Card title={country ? `Largest customers, ${country}` : "Largest customers"} subtitle="Among the 200 largest">
+  <Table rows={country ? data.customers.filter((r) => r.country === country) : data.customers} columns={[{ key: "customer", label: "Customer" }, { key: "country", label: "Country" }, { key: "plan", label: "Plan" }, { key: "last_invoice", label: "Last invoice", format: (value) => date(value) }, { key: "revenue", label: "Revenue", format: money, bar: true }]} limit={12} />
+</Card>
+<Actions items={["Lost customers", "Business plan only", "Newest first"]} />
+
+@cell compose
+<Compose order={["key_numbers", "trend", "steps", "countries", "customers"]} size={{ key_numbers: "strip", trend: "hero", steps: "normal", countries: "small", customers: "detail_full" }} />
+
+@cell next
+<Suggestions items={["Churn per month", "New customers", "Size of invoices"]} />

@@ -1,0 +1,27 @@
+#!/bin/sh
+# Restarts the Morph server on PORT (default 4800) and waits until it answers with its token. Boards and the
+# port file live in MORPH_HOME (default ~/.morph); the morph command line starts the server and reads the
+# new token from the port file. A .env in the checkout is loaded when there is one.
+# Only the Morph server of this home is stopped: the process on the port must be the one in the port file,
+# and it must answer /api/status as Morph with that file's token. Anything else is left alone.
+cd "$(dirname "$0")/.." || exit 1
+PORT="${PORT:-4800}"
+HOME_DIR="${MORPH_HOME:-$HOME/.morph}"
+export PORT MORPH_URL="http://127.0.0.1:$PORT"
+unset MORPH_TOKEN MORPH_NO_START
+LISTENER=$(lsof -ti tcp:"$PORT" -sTCP:LISTEN 2>/dev/null | head -1)
+if [ -n "$LISTENER" ]; then
+  # "pid token" from the port file, when it names this port.
+  set -- $(PORT_FILE="$HOME_DIR/server.json" bun -e 'try { const f = JSON.parse(require("fs").readFileSync(process.env.PORT_FILE, "utf8")); if (new URL(f.url).port === process.env.PORT) console.log(f.pid, f.token); } catch {}')
+  PID="$1"; TOKEN="$2"
+  if [ -z "$PID" ] || [ "$PID" != "$LISTENER" ] || ! printf 'x-morph-token: %s\n' "$TOKEN" | curl -sf -m 3 -H @- "$MORPH_URL/api/status" | grep -q '"name":"morph"'; then
+    echo "restart: port $PORT is held by process $LISTENER, which is not the Morph server of $HOME_DIR. Nothing was stopped. Stop it yourself, or use another PORT." >&2
+    exit 1
+  fi
+  kill "$PID"
+  for i in $(seq 1 40); do kill -0 "$PID" 2>/dev/null || break; sleep 0.25; done
+fi
+if [ -f .env ]; then bun --env-file=.env cli/morph.ts status; else bun cli/morph.ts status; fi
+status=$?
+tail -3 "$HOME_DIR/server.log" 2>/dev/null
+exit $status

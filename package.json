@@ -1,0 +1,82 @@
+{
+  "name": "@krzysztoff1/morph",
+  "version": "0.1.0",
+  "description": "Claude builds the dashboard, Morph keeps it right: live local boards that run again and check their numbers when the data changes.",
+  "license": "MIT",
+  "author": "Krzysztof",
+  "homepage": "https://github.com/krzysztoff1/morph#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/krzysztoff1/morph.git"
+  },
+  "keywords": ["dashboard", "claude-code", "duckdb", "bun", "data"],
+  "type": "module",
+  "bin": {
+    "morph": "cli/run.js"
+  },
+  "files": [
+    "cli/",
+    "bin/morph",
+    "src/",
+    "skill/",
+    "sample/saas-demo.duckdb",
+    "sample/saas-demo.sql",
+    "sample/saas-demo.morph",
+    "sample/meteorites-demo.duckdb",
+    "sample/meteorites-demo.sql",
+    "sample/meteorites-demo.morph",
+    "web/app.js",
+    "web/board.js",
+    "web/charts.js",
+    "web/dates.js",
+    "web/export.js",
+    "web/format.js",
+    "web/globe.js",
+    "web/health.js",
+    "web/lint.js",
+    "web/index.html",
+    "web/land.json",
+    "web/layout.js",
+    "web/live.js",
+    "web/markdown.js",
+    "web/render.js",
+    "web/replay.js",
+    "web/sandbox-runtime.js",
+    "web/slash.js",
+    "web/store.js",
+    "web/styles.css",
+    "web/swarm.js",
+    "web/theme.js",
+    "web/timeline.js",
+    "web/token.js",
+    "web/trackmap.js",
+    "web/viewport.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "bun": ">=1.2.0"
+  },
+  "os": ["darwin", "linux"],
+  "scripts": {
+    "dev": "bun --watch src/server.ts",
+    "start": "bun src/server.ts",
+    "test": "bun test",
+    "data": "bun scripts/fetch-f1.ts && bun scripts/build-f1.ts",
+    "sample:meteorites": "bun scripts/build-meteorites.ts",
+    "sample:saas": "bun scripts/build-saas.ts"
+  },
+  "dependencies": {
+    "@duckdb/node-api": "^2.0.1-r.1",
+    "@fontsource-variable/geist": "^5.3.1",
+    "@fontsource-variable/geist-mono": "^5.3.1",
+    "echarts": "^6.1.0",
+    "vue": "^3.5.48"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.5.0",
+    "d3-geo": "^3.1.2",
+    "topojson-client": "^3.1.0",
+    "world-atlas": "^2.0.2"
+  }
+}

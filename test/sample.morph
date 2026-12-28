@@ -1,0 +1,29 @@
+@cell headline
+# Soft tyres decided it
+
+```js
+const winner = data.result[0];
+const margin = data.result[1].gap_s;
+```
+
+{winner.name} won by **{gap(margin)}** after the only two-stop race in the top five.
+
+@cell key_numbers
+<Row>
+  <Stat label="Winning margin" value={gap(margin)} />
+  <Stat label="Fastest lap" value={time(minBy(data.pace, "lap_time_s").lap_time_s)} hint={minBy(data.pace, "lap_time_s").code} />
+  <Stat label="Pit stops" value={num(sum(data.result, "stops"))} />
+</Row>
+
+@cell pace
+```js
+const [focus, setFocus] = useState(winner.code);
+```
+
+<Card title="Race pace" subtitle="Lap time by lap, pit laps removed">
+  <Segmented value={focus} options={data.result.slice(0, 5).map((r) => r.code)} onChange={setFocus} />
+  <LineChart data={data.pace} x="lap" y="lap_time_s" by="code" color="team_colour" highlight={[focus]} format={time} />
+</Card>
+
+@cell next
+<Suggestions items={["Replay the race lap by lap", "Show tyre strategy instead", "Compare with last year"]} />

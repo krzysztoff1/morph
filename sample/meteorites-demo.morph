@@ -1,0 +1,54 @@
+@cell board
+```js
+const [region, setRegion] = useState(null);
+const facts = data.facts[0];
+const inRegion = (rows) => (region ? rows.filter((r) => r.region === region) : rows);
+```
+
+<Board title="Where meteorites were found" note={`Antarctica holds ${pct(facts.antarctica)} of ${num(facts.total)} meteorites`} />
+<Selection label="Region" value={region} onClear={() => setRegion(null)} />
+
+@cell globe
+<Card title="Most finds are in ice and deserts" subtitle="One point per 2-degree cell, named after its heaviest meteorite">
+  <Globe data={inRegion(data.globe)} lat="latitude" lng="longitude" label="name" value="meteorites" color="colour" labels={false} />
+</Card>
+<Actions items={["Seen falling only", "Mars and Moon only", "Size by mass"]} />
+
+@cell key_numbers
+<Row>
+  <Stat label="Meteorites" value={num(facts.total)} hint="with a place and a year" />
+  <Stat label="In Antarctica" value={pct(facts.antarctica)} />
+  <Stat label="Seen falling" value={num(facts.falls)} />
+  <Stat label="Median mass" value={`${num(facts.median_g)} g`} />
+</Row>
+<Actions items={["Add the heaviest", "Add finds since 2000", "Seen falling only"]} />
+
+@cell regions
+<Card title="Meteorites by region" subtitle="Regions from coordinates; click to filter">
+  <Leaderboard data={data.regions} label="region" value="meteorites" format={num} selectKey="region" onSelect={setRegion} selected={region} />
+</Card>
+<Actions items={["By continent", "Show the mass", "As a donut"]} />
+
+@cell iron
+<Card title={`Space is not iron: ${pct(facts.iron_falls)} of falls`} subtitle="Share of iron per 20 years, by first year; groups under 20 left out">
+  <LineChart data={data.iron} x="years" y="share" by="how" format={pct} />
+</Card>
+<Actions items={["Per decade", "Add stony-irons", "Counts, not shares"]} />
+
+@cell trend
+<Card title="Meteorites per decade" subtitle="By region, since 1900; the 2010s end in 2013">
+  <BarChart data={inRegion(data.decades)} x="decade" y="meteorites" by="region" color="colour" stacked format={num} />
+</Card>
+<Actions items={["Since 1970", "As lines", "Seen falling only"]} />
+
+@cell heaviest
+<Card title="Heaviest meteorites" subtitle="Among the 200 heaviest">
+  <Table rows={inRegion(data.heaviest)} columns={[{ key: "name", label: "Name" }, { key: "year", label: "Year", format: (value) => String(value) }, { key: "region", label: "Region" }, { key: "type", label: "Type" }, { key: "tonnes", label: "Tonnes", format: (value) => num(value, 1), bar: true }]} limit={12} />
+</Card>
+<Actions items={["Seen falling only", "Newest first", "Stones only"]} />
+
+@cell compose
+<Compose order={["globe", "key_numbers", "regions", "iron", "trend", "heaviest"]} size={{ globe: "hero", key_numbers: "strip", regions: "small", iron: "normal", trend: "normal", heaviest: "detail_full" }} />
+
+@cell next
+<Suggestions items={["Mars and Moon meteorites", "Mass over time", "Top find sites"]} />

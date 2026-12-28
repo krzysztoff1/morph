@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Morph: nobody reads 800 rows</title>
+<meta name="description" content="Morph turns a data file into a live dashboard on your own computer. Claude writes it, and you change it one block at a time." />
+<meta name="theme-color" content="#f7fbf4" />
+<link rel="icon" href="../assets/icon.svg" />
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<div class="form">
+<header class="top">
+  <a class="brand" href="#top"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><rect x="3" y="3" width="12" height="12" rx="3.5" fill="none" stroke="currentColor" stroke-width="1.7" opacity=".5"/><circle cx="14.5" cy="14.5" r="6.5" fill="currentColor"/></svg>Morph</a>
+  <nav><a href="#change">Change a block</a><a href="#privacy">Your data</a><a href="https://github.com/krzysztoff1/morph">GitHub</a></nav>
+</header>
+
+<main id="top">
+  <section class="hero">
+    <h1>Nobody reads 800 rows.</h1>
+    <div class="hero__text">
+      <p>Morph turns a data file into a live dashboard on your own computer. Claude writes it, and you change it one block at a time.</p>
+      <button class="stamp" data-copy="Create a dashboard using morph (bunx @krzysztoff1/morph)"><span data-label>Copy the prompt for Claude Code</span></button>
+    </div>
+  </section>
+
+  <section class="pull" id="pull" aria-label="The same data as rows and as a board">
+    <img class="pull__board" src="../assets/img/space-launches-light.webp" width="2592" height="1620" alt="The board that Morph made from these rows: a ranking of launch companies, a globe with launch sites, key numbers, a calendar and a chart per month." />
+    <div class="pull__paper" aria-hidden="true"><pre id="raw"></pre></div>
+    <input class="pull__range" id="range" type="range" min="0" max="100" value="100" aria-label="How much of the paper covers the board, in percent" />
+    <div class="pull__grip" aria-hidden="true"><span>Pull</span></div>
+  </section>
+  <p class="caption">On the paper: launches.csv, 800 rocket launches. Under it: the board that Morph shows from the same file.</p>
+
+  <section class="page how">
+    <h2>You write one sentence</h2>
+    <div class="how__cols">
+      <div class="log" role="img" aria-label="A Claude Code session: the prompt, then four morph commands: board new, schema, query and board write.">
+<pre><b>&gt; Create a dashboard using morph</b>
+
+morph board new launches --from launches.csv
+morph schema launches
+morph query launches "select provider, count(*) …"
+morph board write launches
+
+<b>http://127.0.0.1:4800</b></pre>
+      </div>
+      <div class="how__text">
+        <p>Claude Code does the rest from the command line. It looks at your columns, runs read-only SQL, and writes the board. The first one takes about one to two minutes.</p>
+        <p>Give it a CSV, TSV, JSON, Parquet, SQLite or DuckDB file, or a Postgres URL. Claude can also fetch rows from an API and push them in.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="page change" id="change">
+    <h2>Then mark what you want changed</h2>
+    <div class="change__pair">
+      <figure class="marked">
+        <img src="../assets/img/month.webp" width="830" height="579" loading="lazy" alt="A Morph block, Launches per month: a stacked bar chart with 30 thin bars." />
+        <svg viewBox="13 13 830 579" aria-hidden="true"><path pathLength="1" d="M62 288C190 252 640 246 780 284c66 26 58 220-20 262-140 48-590 48-712 4C-14 516-6 330 84 272c44-20 120-26 214-24" /></svg>
+        <figcaption>“By quarter, please.”</figcaption>
+      </figure>
+      <figure>
+        <img src="../assets/img/quarter.webp" width="830" height="579" loading="lazy" alt="The same block after the change, Launches per quarter: a stacked bar chart with 10 wide bars." />
+        <figcaption>Claude rewrote this block. The other nine stayed as they were.</figcaption>
+      </figure>
+    </div>
+    <p class="change__note">Point at a block in the page and type the change, or ask in Claude Code. A filter that is set stays set, and a replay that plays keeps playing. You can step back to each earlier version.</p>
+  </section>
+
+  <section class="page after">
+    <h2>What else a board can do</h2>
+    <dl>
+      <div><dt>New rows on a timer</dt><dd>Save the command that fetched the data, and approve it once. The table refreshes on your schedule, and no model is called.</dd></div>
+      <div><dt>A second look at the numbers</dt><dd>Morph marks columns where a plain sum would mislead. A second model call checks that each block measures what its title says.</dd></div>
+      <div><dt>One file to send</dt><dd>Export a board as a single HTML file with its data. It opens offline, and the reader does not need Morph.</dd></div>
+    </dl>
+  </section>
+
+  <section class="page privacy" id="privacy">
+    <h2>Your file stays on your disk</h2>
+    <div class="ledger">
+      <div><h3>Stays on your computer</h3><ul><li>The data file</li><li>The board and its versions</li><li>The server, on 127.0.0.1 only</li></ul></div>
+      <div><h3>Goes to Anthropic, through your login</h3><ul><li>Your request and the board’s program</li><li>Column names, ranges and example values</li><li>The query results that Claude reads</li></ul></div>
+      <div><h3>Does not exist</h3><ul><li>An account</li><li>Telemetry</li><li>Sharing links or remote access</li></ul></div>
+    </div>
+  </section>
+
+  <section class="page end">
+    <h2>Tear off here</h2>
+    <p class="end__prompt">Create a dashboard using morph (bunx @krzysztoff1/morph)</p>
+    <button class="stamp" data-copy="Create a dashboard using morph (bunx @krzysztoff1/morph)"><span data-label>Copy the prompt</span></button>
+    <p>Paste it in Claude Code and name your file. You need Bun 1.2 or newer. To look first without a model, run <code>bunx @krzysztoff1/morph demo --no-ai</code>.</p>
+  </section>
+</main>
+<footer><p>Open source, MIT licence. Tested on macOS. Linux should work but is not tested.</p><p>Launch data: <a href="https://thespacedevs.com/llapi">Launch Library 2</a></p></footer>
+</div>
+<script src="rows.js"></script>
+<script src="../assets/common.js"></script>
+<script src="printout.js"></script>
+</body>
+</html>
