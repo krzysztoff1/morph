@@ -6,7 +6,7 @@ import { cssColor } from "/assets/charts.js";
 import { fitCanvas } from "/assets/replay.js";
 import { theme, colors } from "/assets/theme.js";
 
-const MONO = "-apple-system, BlinkMacSystemFont, system-ui, Geist, sans-serif";
+const MONO = "Geist, -apple-system, BlinkMacSystemFont, system-ui, sans-serif";
 const RAD = Math.PI / 180;
 let land = null;
 // An exported report carries the land points in the file; the app fetches them.
@@ -132,7 +132,7 @@ export const Globe = defineComponent({
       const { context, width, height } = fitCanvas(canvas.value);
       context.clearRect(0, 0, width, height);
       const flat = view.value === "flat";
-      const radius = (Math.min(width, height) / 2 - 26) * (flat ? 1 : zoom.value);
+      const radius = Math.max((Math.min(width, height) / 2 - 26) * (flat ? 1 : zoom.value), 1);
       const cx = width / 2;
       const cy = height / 2;
       const tone = colors();
@@ -154,9 +154,9 @@ export const Globe = defineComponent({
       };
 
       if (!flat) {
-        const halo = context.createRadialGradient(cx, cy, radius * 0.92, cx, cy, radius * 1.22);
+        const halo = context.createRadialGradient(cx, cy, radius * 0.92, cx, cy, radius + 25);
         halo.addColorStop(0, tone.globeHalo);
-        halo.addColorStop(1, "rgba(128,128,128,0)");
+        halo.addColorStop(1, tone.globeHalo.replace(/[\d.]+\)$/, "0)"));
         context.fillStyle = halo;
         context.fillRect(0, 0, width, height);
         const body = context.createRadialGradient(cx - radius * 0.35, cy - radius * 0.4, radius * 0.1, cx, cy, radius);

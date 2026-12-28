@@ -5,8 +5,9 @@
 //   boards/<id>/board.json    name, pin, the program and its versions, layout, range, goal, audit
 //   boards/<id>/rules.json    the person's corrections for this data
 //   boards/<id>/schema.json   cached schema notes
+//   shots/<id>/*.png          the last pictures of a board (morph shot), next to boards/
 // The server's own files (port file, log, lock, Claude work folders) sit at the top of the home.
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DuckDBInstance } from "@duckdb/node-api";
 import { HOME } from "./home";
@@ -14,7 +15,7 @@ import { HOME } from "./home";
 export const BOARD_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
 // "lookup": a small table the person edits in the page (a category for each merchant), pushed with --editable.
-export type Origin = { kind: "file" | "pushed" | "recipe" | "copy" | "lookup"; from: string; at: string };
+export type Origin = { kind: "file" | "pushed" | "recipe" | "copy" | "lookup"; from: string; at: string; note?: string };
 export type Meta = { id: string; name: string; pinned: boolean; created: string; opened: string; origins: Record<string, Origin> };
 export type Saved = { meta: Meta; app: any | null; sessions: Record<string, any> };
 
@@ -82,6 +83,8 @@ export const createStore = (home = HOME) => {
     const trash = join(home, "trash");
     mkdirSync(trash, { recursive: true });
     renameSync(dir(id), join(trash, `${id}-${Date.now()}`));
+    // Its pictures (morph shot) can be made again, and must not outlive it.
+    rmSync(join(home, "shots", id), { recursive: true, force: true });
     return true;
   };
 

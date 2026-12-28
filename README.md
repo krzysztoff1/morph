@@ -2,9 +2,9 @@
 
 **Ask a question about your data. Get a live dashboard. Point at any part of it to change it.**
 
-[![A Morph board about meteorites. One question builds it, and two more questions each change one block.](docs/morph.webp)](video/morph.mp4)
+[![A Morph board about meteorites. One question builds it, and two more questions each change one block.](docs/morph.webp)](docs/morph.mp4)
 
-*36 seconds, three questions, 32,036 meteorites. [Watch it with sound](video/morph.mp4). The waits for the model are
+*36 seconds, three questions, 32,036 meteorites. [Watch it with sound](docs/morph.mp4). The waits for the model are
 sped up, with the speed on screen. Data: NASA and The Meteoritical Society, up to 2013.*
 
 Morph runs on your own computer, and Claude writes the dashboard. We call it a board. A board is made of blocks:
@@ -35,18 +35,24 @@ using morph" is enough. If something does not work, run `bunx @krzysztoff1/morph
 
 - **Change one block.** Say "show this by week" or "top 5 only". The other blocks keep their state, so a filter stays
   set and a replay keeps playing.
-- **Bring almost any data.** Morph reads CSV, TSV, JSON, Parquet, SQLite and DuckDB files. It can copy tables from
-  Postgres, and Claude can push in rows from an API.
+- **Bring any data file.** Morph reads CSV, TSV, JSON, Parquet, SQLite and DuckDB by itself. For anything else, such as
+  an Excel report, a log or a saved web page, Claude writes a small reader that turns the file into tables. The reader is
+  kept, so the next file with the same name and layout needs no model. A photo or a scan has no table to read, and Morph
+  says so. It can also copy tables from Postgres, and Claude can push in rows from an API.
 - **Keep it fresh.** Save the command that fetched the rows as a recipe. Once you approve it, the table refreshes on a
   timer, with no model call.
 - **Get told when a number moves.** Set a limit, and a desktop notice appears when the number crosses it.
+- **See what a reader sees.** After each change, an open page reports cut labels, bars with no name and hidden captions,
+  and Claude can take pictures of the board to check its own work.
 - **Send it to someone.** Export makes one HTML file that works offline. The file holds the rows behind every saved
   query, so check them before you send it.
 
 ## When the data changes
 
 New rows do not need a new dashboard. Morph runs the same queries again and the board updates, with no model call.
-Morph works on its own copy of your file, so ask Claude to load the new file, or let a recipe fetch the rows. Recipes
+Morph works on its own copy of your file, so ask Claude to load the new file, or let a recipe fetch the rows. The next
+month of an export can go into the same table: Morph skips the rows that are there already. Or start a new board from
+it that keeps last month's rules, views and category tables. Recipes
 and alerts work only while the Morph server is running.
 
 New rows can also bring new problems. Say your shop's orders were all in euros, and this month some are in Polish
@@ -61,7 +67,8 @@ data changes.
 
 - **Your data stays in a file on your disk.** The server listens on 127.0.0.1 only. There is no account and no telemetry.
 - **The model sees part of it.** Your request, the board's program, column names, example values and the query results
-  that the model reads go to Anthropic through your Claude Code login. If you choose the OpenAI engine, they go to OpenAI.
+  that the model reads go to Anthropic through your Claude Code login. So does a sample of a file that Morph cannot read
+  by itself. If you choose the OpenAI engine, they go to OpenAI.
 - **Boards are locked in.** A board runs in a sandbox with no network, and its SQL is read-only.
 - **Your own Claude Code session keeps its rights.** Morph does not limit it. Changes that you ask for in the Morph page
   run with Morph's read-only tools by default.

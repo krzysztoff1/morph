@@ -10,7 +10,7 @@ export type Level = "fix" | "warn";
 export type Finding = { block: string; query: string; level: Level; code: string; text: string };
 // `undated`: per "table.column" with rows that have no date, how many rows the query returns when that table
 // holds only those rows (probeUndated). 0 means the query leaves them out itself.
-type Table = { sql: string; columns: string[]; rows: unknown[][]; undated?: Record<string, number> };
+type Table = { sql: string; columns: string[]; rows: unknown[][]; undated?: Record<string, number>; truncated?: boolean };
 
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 // The SQL with string literals and comments taken out and in lower case, so a pattern never matches inside text.
@@ -133,6 +133,7 @@ export const lintBoard = ({ cells, tables, traps, tableNames, ranges = {}, only,
         seen.add(key);
         findings.push({ block: cell.name, query: name, level, code: kind, text });
       };
+      if (table.truncated) add("warn", "cut", `${name} stops at the row limit (${table.rows.length} rows), so a total or a ranking made from these rows is not complete: aggregate in the SQL`);
       const groupsByTime = TIME_WORDS.test(code.replace(/^[\s\S]*?\bfrom\b/, " "));
 
       for (const trap of facts) {

@@ -88,10 +88,30 @@
   const symbolOf = (currency) => {
     try { return new Intl.NumberFormat("en", { style: "currency", currency, currencyDisplay: "narrowSymbol" }).formatToParts(0).find((part) => part.type === "currency")?.value || currency; } catch { return null; }
   };
+  // The decimals of amounts that are read together, as in web/format.js (moneyDigits).
+  const moneyDigits = (sizes) => {
+    const largest = sizes.reduce((most, size) => Math.max(most, size), 0);
+    return sizes.every(Number.isInteger) || (largest >= 1000 && !sizes.some((size) => size > 0 && size < 0.5)) ? 0 : 2;
+  };
+  // Runs `write` for a whole column or list: once to see which amounts it prints, then again with one number of
+  // decimals for all of them. Outside it, money() decides by the one value it gets.
+  let amounts = null;
+  let decimals = null;
+  const together = (write) => {
+    const outer = [amounts, decimals];
+    [amounts, decimals] = [[], null];
+    try {
+      const first = write();
+      if (new Set(amounts.map((size) => moneyDigits([size]))).size < 2) return first;
+      [amounts, decimals] = [null, moneyDigits(amounts)];
+      return write();
+    } finally { [amounts, decimals] = outer; }
+  };
   const moneyIn = (value, currency) => {
     const number = Number(value);
     if (value === null || value === undefined || value === "" || !Number.isFinite(number)) return "–";
-    const digits = Math.abs(number) >= 1000 || Number.isInteger(number) ? 0 : 2;
+    amounts?.push(Math.abs(number));
+    const digits = decimals ?? moneyDigits([Math.abs(number)]);
     const amount = new Intl.NumberFormat("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(Math.abs(number));
     const symbol = typeof currency === "string" && /^[A-Za-z]{3}$/.test(currency) ? symbolOf(currency.toUpperCase()) : null;
     const sign = number < 0 ? "−" : "";
@@ -226,7 +246,7 @@
   };
   const serialise = (value, depth = 0) => {
     if (typeof value === "function") {
-      if (NAMED_FORMATS.has(value)) return NAMED_FORMATS.get(value) === "money" ? { __fmt: "money", currency: boardCurrency } : { __fmt: NAMED_FORMATS.get(value) };
+      if (NAMED_FORMATS.has(value) && value !== date) return NAMED_FORMATS.get(value) === "money" ? { __fmt: "money", currency: boardCurrency } : { __fmt: NAMED_FORMATS.get(value) };
       handlers.push(value);
       return { __fn: handlers.length - 1 };
     }
@@ -257,7 +277,7 @@
   const serialiseNode = (node) => {
     if (typeof node === "string") return node;
     const props = {};
-    for (const key of Object.keys(node.p)) props[key] = /format$/i.test(key) && node.p[key] === "money" ? { __fmt: "money", currency: boardCurrency } : serialise(node.p[key]);
+    for (const key of Object.keys(node.p)) props[key] = /format[xy]?$/i.test(key) && node.p[key] === "money" ? { __fmt: "money", currency: boardCurrency } : serialise(node.p[key]);
     return { t: node.t, k: node.k, p: props, c: node.c.map(serialiseNode) };
   };
 
@@ -322,7 +342,7 @@
     const list = (Array.isArray(rows) ? rows : []).slice(0, 400);
     const cols = (Array.isArray(columns) && columns.length ? columns : Object.keys(list[0] || {}).map((key) => ({ key, label: key })))
       .map((column) => (typeof column === "string" ? { key: column, label: column } : column));
-    const tableRows = list.map((row) => cols.map((column) => {
+    const cellOf = (column, row) => {
       const value = cellValue(column, row);
       // A spark column holds an array of numbers per row and draws it as a small line; it sorts by its last value.
       if (column.spark) {
@@ -330,7 +350,10 @@
         return { v: points.length ? points[points.length - 1] : null, c: [], s: points };
       }
       return { v: typeof value === "number" || typeof value === "string" ? value : null, c: flatten([formatCell(column, value, row)]), color: column.color ? row?.[column.color] : undefined };
-    }));
+    };
+    // Column by column, so all amounts of a column get the same decimals.
+    const byColumn = cols.map((column) => together(() => list.map((row) => cellOf(column, row))));
+    const tableRows = list.map((_, index) => byColumn.map((cells) => cells[index]));
     inlineArrays.add(tableRows);
     return {
       t: "TableView",
@@ -492,6 +515,21 @@
       }
       memos = [];
       render();
+    } else if (message.type === "format") {
+      // A format that the program wrote itself runs here: the host sends numbers and gets texts back (web/formats.js).
+      const write = drawn.get(message.render)?.[message.id];
+      const reply = { type: "formatted", key: message.key, part: message.part, values: message.values };
+      if (typeof write !== "function") { post({ ...reply, texts: [] }); return; }
+      try {
+        const texts = together(() => message.values.map((value) => {
+          const text = write(value);
+          if (typeof text !== "string" && typeof text !== "number") throw new TypeError(`it returned ${text === null ? "null" : typeof text}, not a text`);
+          return String(text).slice(0, 200);
+        }));
+        post({ ...reply, texts });
+      } catch (error) {
+        post({ ...reply, error: String(error?.message || error).slice(0, 200) });
+      }
     } else if (message.type === "event") {
       const handler = (message.render === undefined ? handlers : drawn.get(message.render))?.[message.id];
       if (typeof handler !== "function") return;

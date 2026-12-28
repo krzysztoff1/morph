@@ -79,3 +79,9 @@ test("a probe runs the query on only the rows with no date", async () => {
   expect(found).toEqual({ "t.booked": 0 });
   expect(seen[0][0]).toBe('CREATE TEMP VIEW "t" AS SELECT * FROM "data".main."t" WHERE "booked" IS NULL');
 });
+
+test("a result that stopped at the row limit marks the block that reads it", () => {
+  const input = (truncated?: boolean) => ({ cells: [{ name: "total", source: "<Stat value={sum(data.sales, \"amount\")} />" }], tables: new Map([["sales", { sql: "select * from sales", columns: ["amount"], rows: [[1]], truncated }]]), traps: [], tableNames: ["sales"] });
+  expect(lintBoard(input(true)).map((item) => [item.block, item.level, item.code])).toEqual([["total", "warn", "cut"]]);
+  expect(lintBoard(input())).toEqual([]);
+});

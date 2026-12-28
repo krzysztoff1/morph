@@ -32,7 +32,7 @@ const jsonRows = (text: string): unknown[] => {
 
 // The kind of a DuckDB type. Appending may widen a column within its kind (integers and decimals count as one
 // kind: numbers), never move it to another kind.
-const kindOf = (type: string) => {
+const kindOf = (type: string): string => {
   if (/^(TINYINT|SMALLINT|INTEGER|BIGINT|HUGEINT|UTINYINT|USMALLINT|UINTEGER|UBIGINT|UHUGEINT|DECIMAL|FLOAT|DOUBLE|REAL)/.test(type)) return "number";
   if (/^(DATE|TIMESTAMP|TIME)/.test(type)) return "time";
   if (/^VARCHAR/.test(type)) return "text";
@@ -40,7 +40,7 @@ const kindOf = (type: string) => {
   if (/\[\]$/.test(type)) return `list:${kindOf(type.slice(0, -2))}`;
   return type.replace(/\(.*$/, "");
 };
-const sameKind = (a: string, b: string) => kindOf(a) === kindOf(b);
+export const sameKind = (a: string, b: string) => kindOf(a) === kindOf(b);
 
 export type PushFormat = "json" | "ndjson" | "csv";
 export const pushTable = async (path: string, table: string, text: string, format: PushFormat, mode: "replace" | "append" = "replace") => {
@@ -102,6 +102,24 @@ export const pushTable = async (path: string, table: string, text: string, forma
     connection.closeSync();
     instance.closeSync?.();
     if (existsSync(file)) rmSync(file, { force: true });
+  }
+};
+
+// Whole tables of one DuckDB file into another, all or none.
+export const copyTables = async (path: string, from: string, tables: string[]) => {
+  const instance = await DuckDBInstance.create(path);
+  const connection = await instance.connect();
+  const name = (table: string) => `"${table.replace(/"/g, '""')}"`;
+  try {
+    await connection.run(`ATTACH ${literal(from)} AS other (READ_ONLY)`);
+    await connection.run("BEGIN");
+    for (const table of tables) await connection.run(`CREATE TABLE main.${name(table)} AS SELECT * FROM other.main.${name(table)}`);
+    await connection.run("COMMIT");
+    await connection.run("DETACH other");
+    await connection.run("CHECKPOINT");
+  } finally {
+    connection.closeSync();
+    instance.closeSync?.();
   }
 };
 

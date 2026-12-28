@@ -2,7 +2,8 @@
 import { createApp, h, reactive, markRaw } from "/vendor/vue.js";
 import { icon } from "/assets/render.js";
 import { addBlobs, scopeTree, pruneBlobs } from "/assets/store.js";
-import { Board, blocksOf, find } from "/assets/board.js";
+import { Board, BoardHead, blocksOf, find } from "/assets/board.js";
+import { bindFormats, receiveFormats, trackFormats } from "/assets/formats.js";
 import { theme, setTheme } from "/assets/theme.js";
 import { setDataSpan } from "/assets/charts.js";
 
@@ -19,6 +20,7 @@ frame.className = "sandbox-frame";
 frame.srcdoc = payload.sandbox;
 document.body.appendChild(frame);
 const send = (message) => frame.contentWindow.postMessage(message, "*");
+bindFormats("x", send);
 window.addEventListener("message", (event) => {
   if (event.source !== frame.contentWindow) return;
   const message = event.data || {};
@@ -29,6 +31,7 @@ window.addEventListener("message", (event) => {
   } else if (message.type === "tree") {
     const used = scopeTree("x", message.tree);
     addBlobs("x", message.blobs);
+    trackFormats("x", message.tree, message.render);
     const selection = message.tree.map((node) => find(node, "Selection")).find(Boolean);
     state.selection = selection && selection.p.value !== null && selection.p.value !== undefined && selection.p.value !== "" ? selection.p : null;
     const board = message.tree.map((node) => find(node, "Board")).find(Boolean);
@@ -37,6 +40,8 @@ window.addEventListener("message", (event) => {
     if (compose) state.compose = markRaw({ order: compose.p.order, size: compose.p.size });
     state.tree = markRaw(message.tree); render = message.render;
     pruneBlobs("x", used);
+  } else if (message.type === "formatted") {
+    receiveFormats("x", message);
   } else if (message.type === "error") {
     state.error = message.message;
   }
@@ -68,11 +73,11 @@ const Checks = () => h("div", { class: "rangebox checks" }, [
 window.addEventListener("keydown", (event) => { if (event.key === "Escape") state.checks = false; });
 window.addEventListener("pointerdown", (event) => { if (state.checks && !event.target.closest?.(".checks")) state.checks = false; });
 
+await Promise.race([Promise.all([document.fonts.load("12px Geist"), document.fonts.load("20px Hedvig")]), new Promise((done) => setTimeout(done, 900))]).catch(() => {});
 createApp({
   render: () => h("div", { class: "app" }, [
     h("header", { class: "bar bar--file" }, [
       h("div", { class: "bar__left" }, [h("span", { class: "bar__title" }, payload.source), h("span", { class: "bar__meta" }, until ? `Data to ${until} · saved ${day}` : `Saved ${day}`)]),
-      state.title ? h("div", { class: "bar__center" }, [h("span", { class: "bar__title" }, state.title), h("span", { class: "bar__note", key: state.note }, state.note)]) : null,
       h("div", { class: "bar__right" }, [
         checks.length ? Checks() : null,
         state.selection ? h("button", { type: "button", class: "selection", onClick: () => { if (state.selection.onClear?.__fn !== undefined) ctx.emit(state.selection.onClear.__fn, []); } }, [h("span", { class: "selection__label" }, String(state.selection.label ?? "Filter")), h("b", String(state.selection.value)), icon("close", 12)]) : null,
@@ -81,6 +86,7 @@ createApp({
     ]),
     h("main", { class: "main" }, h("div", { class: "page__scroll" }, h("div", { class: "canvas", "data-mode": theme.mode }, [
       state.error ? h("div", { class: "notice" }, h("div", [h("strong", "This report did not load."), h("span", state.error)])) : null,
+      BoardHead(state.title, state.note),
       h(Board, { cells: blocksOf(state.tree), layout: payload.layout || {}, compose: state.compose, ctx }),
     ]))),
   ]),

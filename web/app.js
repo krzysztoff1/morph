@@ -4,20 +4,27 @@ import "/assets/token.js";
 import { createApp, h, reactive, markRaw, nextTick, watchEffect, TransitionGroup, Transition, Teleport } from "/vendor/vue.js";
 import { renderChildren, icon } from "/assets/render.js";
 import { addBlobs, scopeTree, pruneBlobs, dropBlobs } from "/assets/store.js";
-import { theme, setTheme } from "/assets/theme.js";
-import { Board, blocksOf, find } from "/assets/board.js";
+import { theme, setTheme, colors } from "/assets/theme.js";
+import { Board, BoardHead, blocksOf, find } from "/assets/board.js";
 import { emptyBlocks, scatteredNumbers } from "/assets/health.js";
 import { chartChecks } from "/assets/lint.js";
+import { drawnFindings, settled } from "/assets/drawn.js";
 import { setDataSpan } from "/assets/charts.js";
 import { num } from "/assets/format.js";
+import { bindFormats, dropFormats, formatProblems, receiveFormats, trackFormats } from "/assets/formats.js";
 import { listen } from "/assets/live.js";
 import { viewport } from "/assets/viewport.js";
 import * as swarm from "/assets/swarm.js";
+import { Chameleon, catchAt } from "/assets/chameleon.js";
 import { isTyping, pointedBlock } from "/assets/slash.js";
+
+// `morph shot` opens the page in a headless browser to take pictures: ?board=<id>&shot. That page only shows the board. It
+// changes nothing, asks no model, and is not one of the tabs that the command line counts.
+const SHOT = new URLSearchParams(location.search).has("shot");
 
 const state = reactive({
   meta: null, boards: [], boardId: null, approving: null, editing: null, reports: {}, now: performance.now(), creating: false, newName: "", boardMenu: null, renaming: null, dataOpen: false,
-  save: true, picker: null, ranging: null, showCode: false, toast: "", dragging: false, uploading: false, typing: null, typed: "", inspect: null, suggest: null, define: null, rulesOpen: false, blockDrafts: {},
+  exporting: false, picker: null, ranging: null, showCode: false, toast: "", dragging: false, dragAt: { x: 0, y: 0 }, uploading: false, learning: false, typing: null, typed: "", inspect: null, suggest: null, define: null, rulesOpen: false, blockDrafts: {},
   // Small screens: the ⋯ menu of the bar, and the block whose action sheet is open.
   moreOpen: false, blockMenu: null,
   // The field that "/" opens on the block under the pointer: { block, text }.
@@ -63,6 +70,7 @@ const createRuntime = (sourceId) => {
   };
   document.body.appendChild(frame);
   runtimes.set(sourceId, { sandbox, seq: 0, turn: null, lastCode: null, boardId: sourceId });
+  bindFormats(sourceId, sandbox.send);
   // What the server found as the currency of this data is the default for every money value on the board.
   sandbox.send({ type: "currency", code: state.boards.find((source) => source.id === sourceId)?.currency ?? null });
   return runtimes.get(sourceId);
@@ -72,7 +80,6 @@ const readLayout = (id) => { try { return JSON.parse(localStorage.getItem(`morph
 const layoutTimers = new Map();
 const saveLayout = (report, layout) => {
   report.layout = layout;
-  if (!state.save) return;
   try { localStorage.setItem(`morph-layout-${report.board}`, JSON.stringify(layout)); } catch { /* private mode */ }
   // The layout also goes to the server, a moment after the last change, so it is in the export and survives the browser.
   clearTimeout(layoutTimers.get(report.board));
@@ -110,6 +117,8 @@ window.addEventListener("message", (event) => {
   } else if (message.type === "tree") {
     const used = scopeTree(runtime.boardId, message.tree);
     addBlobs(runtime.boardId, message.blobs);
+    trackFormats(runtime.boardId, message.tree, message.render);
+    runtime.errors = message.errors;
     // Some parts of the program belong to the shell: the board title, the selection, the blocks worth
     // adding, and the actions of each block.
     const first = (type) => message.tree.map((node) => find(node, type)).find(Boolean);
@@ -147,6 +156,8 @@ window.addEventListener("message", (event) => {
     if (runtime.turn?.outside !== undefined && runtime.turn.finalSeq === message.seq) reportOutside(runtime, report, message);
     if (runtime.turn?.finalSeq === message.seq && message.errors?.length) repair(runtime, message.errors.map((error) => `cell block ${error.block}: ${error.message}`));
     else if (runtime.turn?.finalSeq === message.seq && !selfFix(runtime, report)) checkBoard(runtime, report);
+  } else if (message.type === "formatted") {
+    receiveFormats(runtime.boardId, message);
   } else if (message.type === "error" && runtime.rangeCheck) {
     const check = runtime.rangeCheck;
     runtime.rangeCheck = null;
@@ -336,6 +347,8 @@ const write = async (report, { question = "", repair: repairText, goal, goalTitl
     report.error = String(error?.message || error);
   }
   report.busy = false;
+  // The server puts a failed change in the chat. When it could not (the connection broke, it refused the request), the page does.
+  if (report.error && !repairText && !first && !runtime.turn?.replied) addEntry(report, { id: newId(), role: "morph", at: new Date().toISOString(), text: report.error, error: true });
   // No new program came (an answer, a question, an error): the block takes its old form again.
   if (runtime.turn?.loose && !runtime.turn.finalSeq) { swarm.form(tileOf(runtime.turn.loose)); runtime.turn.loose = null; }
   // The program came, but the page could not run it: the marks do not wait for ever.
@@ -507,7 +520,7 @@ const load = async (source, keep = false) => {
   report.versions = saved.versions;
   report.current = keep && report.current >= 0 ? Math.min(report.current, saved.versions.length - 1) : saved.versions.length - 1;
   report.sources = markRaw(saved.sources);
-  if (state.save && saved.layout && (saved.layout.order?.length || saved.layout.weight)) report.layout = saved.layout;
+  if (saved.layout && (saved.layout.order?.length || saved.layout.weight)) report.layout = saved.layout;
   report.range = saved.range || null;
   report.audit = saved.audit ? markRaw(saved.audit) : null;
   runtime.lastCode = saved.versions[report.current].code;
@@ -518,7 +531,7 @@ const load = async (source, keep = false) => {
   const checkKey = `morph-checked-${source.id}-${saved.versions.length}`;
   let checked = false;
   try { checked = Boolean(sessionStorage.getItem(checkKey)); sessionStorage.setItem(checkKey, "1"); } catch { /* private mode */ }
-  runtime.turn = { question: "", started: performance.now(), repaired: false, finalSeq: runtime.seq, followed: new Set(), checked };
+  runtime.turn = { question: "", started: performance.now(), repaired: false, finalSeq: runtime.seq, followed: new Set(), checked: checked || SHOT, repaired: SHOT };
 };
 
 // ---------- address bar ----------
@@ -588,6 +601,7 @@ const forgetBoard = (id) => {
   runtimes.get(id)?.sandbox.frame.remove();
   runtimes.delete(id);
   dropBlobs(id);
+  dropFormats(id);
   delete state.reports[id];
   state.boards = state.boards.filter((board) => board.id !== id);
   if (state.picker?.boardId === id) state.picker = null;
@@ -617,12 +631,23 @@ const showOutside = async (event) => {
   // New rows alone (a push or a recipe's run) are never sent to the audit: a timer must not cause model calls.
   if (runtime?.turn) Object.assign(runtime.turn, { checked: true, repaired: true, outside: event.version, audit: !event.data, auditFixed: true });
 };
+const finding = (item) => `block ${item.block}: ${item.level === "fix" ? "FIX" : "check"}: ${item.text}`;
+// What the program says by itself: errors, blocks that draw nothing, charts that draw a wrong picture.
+const programProblems = (report, errors = []) => [...errors.map((error) => `block ${error.block}: ${error.message}`), ...emptyBlocks(blocksOf(report.tree)).map((item) => item.text), ...chartChecks(blocksOf(report.tree)).map(finding)];
+// What shows on the screen. Only the whole board on a large screen counts: a filter, a zoomed block, a phone or a page
+// in the background shows something else than the board that was written. Then the answer is null.
+const lookAt = async (report) => {
+  const whole = () => !document.hidden && !viewport.compact && report.board === state.boardId && !state.creating && !state.picker && !report.zoomed && !report.selection && !report.range && !report.busy;
+  if (!whole() || !(await settled()) || !whole()) return null;
+  return { size: `${window.innerWidth}×${window.innerHeight}`, problems: [...formatProblems(report.board), ...drawnFindings(document.querySelector(".board"))].map(finding) };
+};
 // What the page found when it ran an outside change goes back to the server, so the command line can say it.
-const reportOutside = (runtime, report, message) => {
+const reportOutside = async (runtime, report, message) => {
   const version = runtime.turn.outside;
   runtime.turn.outside = undefined;
-  const problems = [...(message.errors || []).map((error) => `block ${error.block}: ${error.message}`), ...emptyBlocks(blocksOf(report.tree)).map((item) => item.text), ...chartChecks(blocksOf(report.tree)).map((item) => `block ${item.block}: ${item.level === "fix" ? "FIX" : "check"}: ${item.text}`)];
-  fetch("/api/health", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ board: report.board, version, problems }) }).catch(() => {});
+  const problems = programProblems(report, message.errors);
+  const look = await lookAt(report).catch((error) => { console.warn("look", error); return null; });
+  fetch("/api/health", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ board: report.board, version, problems: [...problems, ...(look?.problems || [])], looked: look?.size ?? null }) }).catch(() => {});
 };
 const outside = {
   board: (event) => { outsideQueue = outsideQueue.then(() => showOutside(event)).catch(() => {}); },
@@ -638,7 +663,45 @@ const outside = {
   // New rows arrived, but the board's saved queries no longer run on them: the board still shows the old rows.
   stale: (event) => toast(`The data of ${state.boards.find((board) => board.id === event.id)?.name || event.id} changed, but this board's queries no longer run on it, so it shows the rows from before: ${event.error}`),
 };
-listen(outside);
+if (!SHOT) listen(outside);
+
+// The two calls of `morph shot`. First: wait until the board has drawn, say what does not show, and fix the board's
+// height, so that the window can grow to show the detail section with every block in the size it has on a screen.
+if (SHOT) {
+  window.morphShot = async () => {
+    const started = performance.now();
+    let report = null;
+    const drawn = () => { report = currentReport(); return report?.versions.length && report.tree.length && document.querySelector(".board .tile"); };
+    while (!drawn()) {
+      if (performance.now() - started > 15000) return { error: report?.error || "the board drew no block" };
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    const done = await settled(12000);
+    const board = document.querySelector(".board");
+    const look = { size: `${window.innerWidth}×${window.innerHeight}`, problems: [...programProblems(report, runtimes.get(report.board).errors), ...[...formatProblems(report.board), ...drawnFindings(board)].map(finding)] };
+    // A date range shows other rows than the board was written for, so what it hides is not the board's fault.
+    if (done && !report.range) await fetch("/api/health", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ board: report.board, version: report.versions.length - 1, problems: look.problems, looked: look.size }) }).catch(() => {});
+    Object.assign(board.style, { height: `${board.offsetHeight}px`, flex: "none" });
+    await nextTick();
+    return { problems: look.problems, settled: done, height: document.querySelector(".page__scroll").scrollHeight };
+  };
+  // Second, in the grown window: where the top section, the detail section or one block stand.
+  window.morphShotBoxes = async (block) => {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    await settled(4000);
+    const EDGE = 2;
+    const around = (elements) => {
+      const boxes = elements.filter(Boolean).map((element) => element.getBoundingClientRect());
+      const [left, top, right, bottom] = [Math.min(...boxes.map((box) => box.left)), Math.min(...boxes.map((box) => box.top)), Math.max(...boxes.map((box) => box.right)), Math.max(...boxes.map((box) => box.bottom))];
+      const [x, y] = [Math.max(left - EDGE, 0), Math.max(top - EDGE, 0)];
+      return { x, y, width: Math.min(right + EDGE, window.innerWidth) - x, height: bottom + EDGE - y };
+    };
+    const tiles = [...document.querySelectorAll(".board .tile")];
+    if (block) { const tile = tiles.find((item) => item.dataset.cell === block); return tile ? { [block]: around([tile]) } : {}; }
+    const detail = tiles.filter((tile) => tile.dataset.section === "detail");
+    return { top: around([document.querySelector(".report__head"), ...tiles.filter((tile) => !detail.includes(tile))]), ...(detail.length ? { detail: around([document.querySelector(".board__divider"), ...detail]) } : {}) };
+  };
+}
 
 // A new board starts with a choice: the model proposes boards with different goals for this data, the
 // person picks one and can add a few words, and only then the board is written.
@@ -692,7 +755,7 @@ const createBoard = async () => {
   // A question left open is "You choose": the recommended option, kept as an assumption.
   if (picker.questions.length) await sendAnswers(source.id, picker.questions.map((question) => ({ ...question, stage: "before" })), picker.questions.map((question) => answerOf(question, picker.drafts[question.id])));
   state.picker = null;
-  if (state.save) try { localStorage.removeItem(`morph-layout-${source.id}`); } catch { /* private mode */ }
+  try { localStorage.removeItem(`morph-layout-${source.id}`); } catch { /* private mode */ }
   if (source.app || state.reports[source.id]) await fetch(`/api/app?board=${encodeURIComponent(source.id)}`, { method: "DELETE" }).catch(() => {});
   source.app = null;
   write(newReport(source), { goal, goalTitle });
@@ -705,7 +768,7 @@ const startNow = (source, at) => {
   state.boardId = source.id;
   state.creating = false;
   state.picker = null;
-  if (state.save) try { localStorage.setItem("morph-board", source.id); localStorage.removeItem(`morph-layout-${source.id}`); } catch { /* private mode */ }
+  try { localStorage.setItem("morph-board", source.id); localStorage.removeItem(`morph-layout-${source.id}`); } catch { /* private mode */ }
   const report = newReport(source);
   write(report);
   source.app = { name: source.name };
@@ -723,29 +786,34 @@ const selectBoard = (source) => {
   state.typing = null;
   state.inspect = null;
   state.dataOpen = false;
-  if (state.save) try { localStorage.setItem("morph-board", source.id); } catch { /* private mode */ }
-  fetch(`/api/boards/${encodeURIComponent(source.id)}/meta`, { method: "POST", body: JSON.stringify({ opened: true }) }).catch(() => {});
+  try { localStorage.setItem("morph-board", source.id); } catch { /* private mode */ }
+  if (!SHOT) fetch(`/api/boards/${encodeURIComponent(source.id)}/meta`, { method: "POST", body: JSON.stringify({ opened: true }) }).catch(() => {});
   if (state.reports[source.id]) return;
   state.picker = null;
   if (source.app) load(source);
-  else if (source.tables?.length) openPicker(source);
+  else if (source.tables?.length && !SHOT) openPicker(source);
   nextTick(() => document.querySelector(".page__scroll")?.scrollTo({ top: 0 }));
 };
 
 // A file goes into a board (`into`: its tables are added or replaced, its saved queries run again), or
 // starts a new board. A file dropped on a board that came from a file of the same name updates that board.
-const upload = async (file, into = null, at = null) => {
+// `at` is where the file was dropped; `from` is where the chameleon takes a file that was chosen in the dialog.
+const upload = async (file, into = null, at = null, from = at) => {
   if (!file || state.uploading) return;
   const current = currentBoard();
   const target = into || (!state.creating && current && Object.values(current.origins || {}).some((origin) => origin.kind === "file" && origin.from === file.name) ? current.id : null);
   state.uploading = true;
+  // Claude reads what Morph cannot: that takes longer, and the page says so.
+  state.learning = !/\.(csv|tsv|json|jsonl|ndjson|parquet|pq|sqlite3?|db|duckdb)$/i.test(file.name);
   try {
     const form = new FormData();
     form.append("file", file);
     if (!target && state.newName.trim()) form.append("name", state.newName.trim());
+    const bite = catchAt(from);
     const response = await fetch(`/api/upload${target ? `?board=${encodeURIComponent(target)}` : ""}`, { method: "POST", body: form });
     const body = await response.json();
     if (!response.ok) throw new Error(body.error || "Import failed");
+    await bite;
     state.newName = "";
     const known = state.boards.some((source) => source.id === body.id);
     state.boards = known ? state.boards.map((source) => (source.id === body.id ? body : source)) : [...state.boards, body];
@@ -764,6 +832,7 @@ const upload = async (file, into = null, at = null) => {
       delete state.reports[source.id];
       if (state.meta?.start === "now") startNow(source, at);
       else selectBoard(source);
+      if (body.note) toast(body.note, 9000);
     }
   } catch (error) {
     toast(String(error?.message || error));
@@ -808,87 +877,88 @@ const deleteBoard = async (source) => {
 // ---------- view ----------
 
 const hue = (text) => { let value = 7; for (const char of String(text)) value = (value * 31 + char.charCodeAt(0)) % 360; return value; };
+// Each board has its own mark: nine dots, mirrored left to right, in two colours of the chart palette.
 const Marble = (name, size = 22) => {
-  const base = hue(name);
-  return h("span", { class: "marble", "aria-hidden": "true", style: { width: `${size}px`, height: `${size}px`, "--a": `hsl(${base} 85% 72%)`, "--b": `hsl(${(base + 70) % 360} 80% 58%)`, "--c": `hsl(${(base + 300) % 360} 75% 62%)` } });
+  const seed = hue(name) * 2654435761 % 4096, inks = colors().palette, main = inks[seed % 5], second = inks[(seed % 5 + 1 + (seed >> 3) % 3) % 6];
+  const dots = [];
+  for (let row = 0; row < 3; row += 1) for (let column = 0; column < 3; column += 1) {
+    const bit = row * 2 + (column === 1 ? 1 : 0), on = row === 1 && column === 1 ? true : (seed >> bit) & 1;
+    dots.push(h("circle", { cx: 2.4 + column * 3.6, cy: 2.4 + row * 3.6, r: on ? 1.65 : 0.7, fill: on ? (column === 1 ? second : main) : "currentColor", opacity: on ? 1 : 0.35 }));
+  }
+  return h("svg", { class: "marble", viewBox: "0 0 12 12", width: size, height: size, "aria-hidden": "true" }, dots);
 };
 const Loader = (label) => h("span", { class: "loader", role: "status", "aria-label": label || "Working" }, Array.from({ length: 9 }, (_, index) => h("i", { style: { animationDelay: `${((index % 3) + Math.floor(index / 3)) * 0.11}s` } })));
-const Logo = () => h("svg", { class: "logo", viewBox: "0 0 24 24", width: 20, height: 20, "aria-hidden": "true" }, [
-  h("rect", { x: 3, y: 3, width: 12, height: 12, rx: 3.5, fill: "none", stroke: "currentColor", "stroke-width": 1.7, opacity: 0.38 }),
-  h("circle", { cx: 14.5, cy: 14.5, r: 6.5, fill: "currentColor" }),
-]);
-// Saving off resets everything to the default state: saved boards, versions, block order and sizes, and
-// the last tab are deleted. While it is off, changes live only until a reload, and a reload resets again.
-const clearLocal = () => {
+// The file is fetched, not linked: a plain link cannot send the token, so the server refuses it.
+const exportBoard = async (report) => {
+  if (state.exporting) return;
+  state.exporting = true;
   try {
-    for (const key of Object.keys(localStorage)) if (key.startsWith("morph-layout-") || key === "morph-board") localStorage.removeItem(key);
-  } catch { /* private mode */ }
+    const response = await fetch(`/api/export?board=${encodeURIComponent(report.board)}&version=${report.current}&theme=${theme.mode}&layout=${encodeURIComponent(JSON.stringify(report.layout))}`);
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || `Server error ${response.status}`);
+    const url = URL.createObjectURL(await response.blob());
+    const link = Object.assign(document.createElement("a"), { href: url, download: `${report.board}-report.html` });
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  } catch (error) {
+    toast(`The board was not exported: ${String(error?.message || error)}`);
+  }
+  state.exporting = false;
 };
-const resetAll = async () => {
-  clearLocal();
-  for (const runtime of runtimes.values()) { runtime.sandbox.frame.remove(); dropBlobs(runtime.boardId); }
-  runtimes.clear();
-  state.reports = {};
-  state.boardId = null;
-  state.typing = null;
-  state.inspect = null;
-  const meta = await fetch("/api/meta").then((response) => response.json()).catch(() => null);
-  if (meta) state.boards = meta.boards;
-};
-const setSave = async (on, reset = false) => {
-  state.save = on;
-  try { localStorage.setItem("morph-save", on ? "on" : "off"); } catch { /* private mode */ }
-  await fetch("/api/save", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ on, reset }) }).catch(() => {});
-  if (on) for (const report of Object.values(state.reports)) saveLayout(report, report.layout);
-  else await resetAll();
-};
-const toggleSave = () => {
-  if (state.save && !window.confirm("Turn saving off? This deletes every saved board and layout and starts from zero. While saving is off, a reload starts from zero again.")) return;
-  setSave(!state.save);
-};
-const saveButton = () => h("button", { type: "button", class: ["iconbtn", !state.save && "is-active"], "aria-pressed": !state.save, "aria-label": state.save ? "Stop saving changes" : "Start saving changes", title: state.save ? "Saving is on. Click to turn it off and reset everything." : "Saving is off. A reload resets everything. Click to save again.", onClick: toggleSave }, icon(state.save ? "save" : "saveOff", 15));
-const themeButton = () => h("button", { type: "button", class: "iconbtn", "aria-label": theme.mode === "dark" ? "Light theme" : "Dark theme", title: theme.mode === "dark" ? "Light theme" : "Dark theme", onClick: () => setTheme(theme.mode === "dark" ? "light" : "dark") }, icon(theme.mode === "dark" ? "sun" : "moon", 15));
-
-const exportHref = (report) => `/api/export?board=${encodeURIComponent(report.board)}&version=${report.current}&theme=${theme.mode}&layout=${encodeURIComponent(JSON.stringify(report.layout))}`;
 const SelectionChip = (report) => (report.selection ? h("button", { type: "button", class: "selection", title: "Clear the filter", onClick: () => { if (report.selection.onClear?.__fn !== undefined) runtimes.get(report.board)?.sandbox.send({ type: "event", id: report.selection.onClear.__fn, args: [], render: runtimes.get(report.board).render }); } }, [
   h("span", { class: "selection__label" }, String(report.selection.label ?? "Filter")), h("b", String(report.selection.value)), icon("close", 12),
 ]) : null);
-const History = (report) => h("div", { class: "history", role: "group", "aria-label": "Versions" }, [
-  h("button", { type: "button", class: "history__step", disabled: report.busy || report.current <= 0, "aria-label": "Previous version", title: "Undo", onClick: () => travel(report, report.current - 1) }, icon("left", 13)),
-  h("span", { class: "history__label", title: report.versions[report.current]?.question || "First version" }, `v${report.current + 1} of ${report.versions.length}`),
-  h("button", { type: "button", class: "history__step", disabled: report.busy || report.current >= report.versions.length - 1, "aria-label": "Next version", title: "Redo", onClick: () => travel(report, report.current + 1) }, icon("right", 13)),
+// Undo and redo say what they take back: the words of the request that made the version.
+const asked = (report, index) => { const text = report.versions[index]?.question; return text ? `: ${text.length > 60 ? `${text.slice(0, 60)}…` : text}` : ""; };
+const History = (report) => h("div", { class: "history", role: "group", "aria-label": "Changes" }, [
+  h("button", { type: "button", class: "history__step", disabled: report.busy || report.current <= 0, "aria-label": "Undo", title: `Undo${asked(report, report.current)} (⌘Z)`, onClick: () => travel(report, report.current - 1) }, icon("undo", 16)),
+  h("button", { type: "button", class: "history__step", disabled: report.busy || report.current >= report.versions.length - 1, "aria-label": "Redo", title: `Redo${asked(report, report.current + 1)} (⇧⌘Z)`, onClick: () => travel(report, report.current + 1) }, icon("redo", 16)),
 ]);
+
+// The bar has two ends. On the left, what you look at: the board's own title, which opens the list of boards.
+// On the right, what you use while you read: undo, the period, export. Everything rarer is in one menu, in words.
+const DATA_NEEDS = { stale: "A table shows old rows", alert: "An alert needs a look", waiting: "A recipe waits for you" };
+const openBoards = () => { const next = state.boardMenu ? null : { query: "", at: -1 }; closeSheets(); state.boardMenu = next; };
+const openMore = () => { const next = !state.moreOpen; closeSheets(); state.moreOpen = next; };
 
 const TopBar = () => {
   const report = currentReport();
   const ready = report && report.versions.length > 0;
   if (viewport.compact) return CompactBar(report, ready);
+  const source = state.creating ? null : currentBoard();
+  const mark = dataMark(source);
+  const title = source ? report?.title || source.name : "Morph";
+  // The board's name leads the second line when the title says something else, so the list and the bar can be matched.
+  const about = source ? [report?.title && report.title !== source.name ? source.name : null, report?.title ? report.note : sourceMeta(source)].filter(Boolean) : [];
   return h("header", { class: "bar" }, [
     h("div", { class: "bar__left" }, [
-      h("div", { class: "brand" }, [Logo(), h("span", "Morph")]),
-      h("div", { class: "tabs", role: "tablist", "aria-label": "Boards" }, [
-        ...state.boards.map(BoardTab),
-        h("button", { type: "button", class: ["tab tab--add", state.creating && "is-active"], title: "A new board from a file or from another board's data", onClick: newBoard }, [icon("plus", 13), h("span", "New board")]),
+      h("button", { type: "button", class: ["boardname", state.boardMenu && "is-active"], "aria-haspopup": "dialog", "aria-expanded": Boolean(state.boardMenu), title: "Boards (B)", onClick: openBoards }, [
+        source ? Marble(source.id, 34) : null,
+        h("span", { class: "boardname__text" }, [
+          h("span", { class: "boardname__title" }, [h("span", { class: "boardname__words" }, title), h("span", { class: "boardname__open" }, icon("chevron", 14))]),
+          about.length ? h("span", { class: "boardname__note", key: about.join() }, about.map((text, index) => h("span", { class: index === 0 && about.length > 1 ? "boardname__board" : null }, text))) : null,
+        ]),
+      ]),
+      Object.values(state.reports).some((item) => item.busy && item.board !== state.boardId) ? h("span", { class: "bar__busy", title: "Morph writes another board" }, Loader("Writing another board")) : null,
+      state.boardMenu ? h("div", { class: "menu menu--boards", role: "dialog", "aria-label": "Boards" }, BoardList(true)) : null,
+    ]),
+    h("div", { class: "bar__right" }, [
+      report ? SelectionChip(report) : null,
+      report && report.versions.length > 1 ? History(report) : null,
+      ready && source?.dates?.min ? h("div", { class: "rangebox" }, [
+        h("button", { type: "button", class: ["btn btn--quiet", (report.range || state.ranging?.target === "board") && "is-active"], disabled: report.busy, title: "The period that the whole board shows", onClick: () => openRange("board", report.range, source.dates) }, [icon("calendar", 15), rangeLabel(report.range)]),
+        state.ranging?.target === "board" ? RangePop(source.dates, report.range, (range) => applyRange(report, range), false) : null,
+      ]) : null,
+      mark ? h("button", { type: "button", class: "btn btn--alert", onClick: () => { const next = !state.dataOpen; closeSheets(); state.dataOpen = next; } }, [icon("warning", 15), DATA_NEEDS[mark]]) : null,
+      ready ? (report.busy
+        ? h("button", { type: "button", class: "btn btn--primary", disabled: true }, "Export")
+        : h("button", { type: "button", class: "btn btn--primary", disabled: state.exporting, onClick: () => exportBoard(report), title: "One HTML file with the board and its data. It works offline." }, "Export")) : null,
+      h("div", { class: "rangebox databox morebox" }, [
+        h("button", { type: "button", class: ["iconbtn iconbtn--more", (state.moreOpen || state.dataOpen || state.rulesOpen) && "is-active"], "aria-label": "More", title: "More", "aria-haspopup": "dialog", "aria-expanded": state.moreOpen, onClick: openMore }, icon("more", 18)),
+        state.moreOpen ? h("div", { class: "menu menu--more", role: "dialog", "aria-label": "More" }, MoreList(report, ready)) : null,
+        state.dataOpen && source ? DataPop(source) : null,
+        state.rulesOpen && report ? RulesPop(report) : null,
       ]),
     ]),
-    report && report.title ? h("div", { class: "bar__center" }, [h("span", { class: "bar__title" }, report.title), h("span", { class: "bar__note", key: report.note }, report.note)]) : null,
-    report ? h("div", { class: "bar__right" }, [
-      SelectionChip(report),
-      DataBox(currentBoard()),
-      ready ? RulesBox(report) : null,
-      ready && currentBoard()?.dates?.min ? h("div", { class: "rangebox" }, [
-        h("button", { type: "button", class: ["btn", (report.range || state.ranging?.target === "board") && "is-active"], disabled: report.busy, title: "Date range of the whole board", onClick: () => openRange("board", report.range, currentBoard().dates) }, [icon("calendar", 14), rangeLabel(report.range)]),
-        state.ranging?.target === "board" ? RangePop(currentBoard().dates, report.range, (range) => applyRange(report, range), false) : null,
-      ]) : null,
-      report.versions.length > 1 ? History(report) : null,
-      ready && !report.busy
-        ? h("a", { class: "btn btn--primary", href: exportHref(report), download: "", title: "One HTML file with the report and its data. It works offline." }, [icon("upload", 14), "Export"])
-        : h("button", { type: "button", class: "btn btn--primary", disabled: true }, [icon("upload", 14), "Export"]),
-      h("button", { type: "button", class: ["iconbtn", state.showCode && "is-active"], "aria-label": "Show what the model wrote", title: "Show what the model wrote", onClick: () => { state.showCode = !state.showCode; } }, icon("code", 15)),
-      ready && !report.busy ? h("button", { type: "button", class: "btn", title: "Do this board again, or take another direction", onClick: () => { const source = currentBoard(); if (source) rebuild(source); } }, [icon("refresh", 14), "Redo"]) : null,
-      saveButton(),
-      themeButton(),
-    ]) : h("div", { class: "bar__right" }, [state.creating ? null : DataBox(currentBoard()), saveButton(), themeButton()]),
   ]);
 };
 
@@ -913,10 +983,10 @@ const SheetItem = (iconName, label, onClick, { after = null, danger = false, dis
 const CompactBar = (report, ready) => {
   const source = currentBoard();
   const mark = dataMark(source);
-  const switching = Boolean(state.boardMenu?.compact);
+  const switching = Boolean(state.boardMenu);
   return h("header", { class: "bar bar--compact" }, [
-    h("button", { type: "button", class: ["switcher", switching && "is-active"], "aria-haspopup": "dialog", "aria-expanded": switching, "aria-label": `Boards. Open: ${state.creating ? "New board" : source?.name || "none"}`, onClick: () => { state.boardMenu = switching ? null : { compact: true }; } }, [
-      state.creating || !source ? Logo() : Marble(source.id, 20),
+    h("button", { type: "button", class: ["switcher", switching && "is-active"], "aria-haspopup": "dialog", "aria-expanded": switching, "aria-label": `Boards. Open: ${state.creating ? "New board" : source?.name || "none"}`, onClick: openBoards }, [
+      state.creating || !source ? null : Marble(source.id, 20),
       h("span", { class: "switcher__name" }, state.creating ? "New board" : source?.name || "Morph"),
       Object.values(state.reports).some((item) => item.busy) ? Loader("Writing") : null,
       icon("chevron", 13),
@@ -925,85 +995,76 @@ const CompactBar = (report, ready) => {
       report && ready && source?.dates?.min ? h("button", { type: "button", class: ["btn btn--range", report.range && "is-active"], disabled: report.busy, "aria-label": `Date range: ${rangeLabel(report.range)}`, onClick: () => openRange("board", report.range, source.dates) }, [icon("calendar", 14), h("span", { class: "btn__label" }, rangeLabel(report.range))]) : null,
       h("button", { type: "button", class: ["iconbtn iconbtn--more", state.moreOpen && "is-active"], "aria-label": mark ? "More (the data needs a look)" : "More", "aria-haspopup": "dialog", "aria-expanded": state.moreOpen, onClick: () => { state.moreOpen = !state.moreOpen; } }, [icon("more", 18), mark ? h("span", { class: ["databox__dot", "iconbtn__dot", `is-${mark}`], "aria-hidden": "true" }) : null]),
     ]),
-    switching ? BoardSheet() : null,
-    state.moreOpen ? MoreSheet(report, ready) : null,
+    switching ? Sheet("Boards", BoardList(false)) : null,
+    state.moreOpen ? Sheet("More", MoreList(report, ready)) : null,
     state.ranging?.target === "board" && report && source?.dates?.min ? Sheet("Date range of the board", RangePop(source.dates, report.range, (range) => applyRange(report, range), false)) : null,
     state.dataOpen && source ? Sheet("Data of this board", DataPop(source)) : null,
     state.rulesOpen && report ? Sheet("Rules for this data", RulesPop(report)) : null,
   ]);
 };
 
-const BoardSheet = () => {
-  const active = state.creating ? null : currentBoard();
-  return Sheet("Boards", h("div", { class: "sheetmenu" }, [
-    h("p", { class: "sheetmenu__title" }, "Boards"),
-    h("div", { class: "sheetmenu__list" }, ordered(state.boards).map((source) => {
+// The boards, for the popover of the bar and for the sheet of a small screen: find, open, rename, pin, delete, make one.
+const found = () => { const words = (state.boardMenu?.query || "").trim().toLowerCase(); return ordered(state.boards).filter((source) => !words || source.name.toLowerCase().includes(words)); };
+const BoardList = (wide) => {
+  const active = state.creating ? null : currentBoard(), menu = state.boardMenu, list = found();
+  const go = (source) => { closeSheets(); if (state.creating || source.id !== state.boardId) selectBoard(source); };
+  const move = (event) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); menu.at = (menu.at + (event.key === "ArrowDown" ? 1 : -1) + list.length) % Math.max(list.length, 1); nextTick(() => document.querySelector(".boardrow.is-near")?.scrollIntoView({ block: "nearest" })); }
+    if (event.key === "Enter") { event.preventDefault(); const source = list[Math.max(menu.at, 0)]; if (source) go(source); }
+  };
+  return h("div", { class: "sheetmenu" }, [
+    wide || state.boards.length > 7 ? h("label", { class: "boardfind" }, [icon("search", 15), h("input", { type: "text", value: menu.query, placeholder: `Find one of ${plural(state.boards.length, "board")}`, "aria-label": "Find a board", autocomplete: "off", spellcheck: "false", onInput: (event) => { menu.query = event.target.value; menu.at = menu.query ? 0 : -1; }, onKeydown: move, onVnodeMounted: (vnode) => { if (wide) vnode.el.focus(); } })]) : h("p", { class: "sheetmenu__title" }, "Boards"),
+    h("div", { class: "sheetmenu__list" }, list.length ? list.map((source, index) => {
       const on = source.id === active?.id;
       if (state.renaming?.id === source.id) {
-        return h("form", { class: "sheetmenu__item is-active", key: source.id, onSubmit: (event) => { event.preventDefault(); renameBoard(source); } }, [
-          Marble(source.id, 22),
-          h("input", { class: "sheetmenu__input", value: state.renaming.text, "aria-label": "Board name", maxlength: 60, autocomplete: "off", spellcheck: "false", enterkeyhint: "done", onInput: (event) => { state.renaming.text = event.target.value; }, onBlur: () => renameBoard(source), onVnodeMounted: (vnode) => { vnode.el.focus(); vnode.el.select(); } }),
+        return h("form", { class: "sheetmenu__item is-active", key: `${source.id}-name`, onSubmit: (event) => { event.preventDefault(); renameBoard(source); } }, [
+          Marble(source.id, 24),
+          h("input", { class: "sheetmenu__input", value: state.renaming.text, "aria-label": "Board name", maxlength: 60, autocomplete: "off", spellcheck: "false", enterkeyhint: "done", onInput: (event) => { state.renaming.text = event.target.value; }, onKeydown: (event) => { if (event.key === "Escape") { event.stopPropagation(); state.renaming = null; } }, onBlur: () => renameBoard(source), onVnodeMounted: (vnode) => { vnode.el.focus(); vnode.el.select(); } }),
         ]);
       }
-      return h("button", { type: "button", key: source.id, class: ["sheetmenu__item", on && "is-active"], "aria-current": on ? "page" : undefined, onClick: () => { closeSheets(); if (!on) selectBoard(source); } }, [
-        Marble(source.id, 22),
-        h("span", { class: "sheetmenu__label" }, [source.name, source.tables?.length ? h("small", sourceMeta(source)) : null]),
-        source.pinned ? h("span", { class: "tab__pin", "aria-label": "Pinned" }, icon("pin", 11)) : null,
-        state.reports[source.id]?.busy ? Loader("Writing") : on ? h("span", { class: "sheetmenu__check" }, icon("check", 14)) : null,
+      const tool = (name, label, action, danger) => h("button", { type: "button", class: ["boardrow__tool", danger && "is-danger"], "aria-label": `${label}: ${source.name}`, title: label, onClick: action }, icon(name, 14));
+      return h("div", { class: ["boardrow", on && "is-active", index === menu.at && "is-near"], key: source.id }, [
+        h("button", { type: "button", class: "sheetmenu__item", "aria-current": on ? "page" : undefined, onClick: () => go(source) }, [
+          Marble(source.id, 24),
+          h("span", { class: "sheetmenu__label" }, [source.name, h("small", source.tables?.length ? sourceMeta(source) : "No data yet")]),
+          source.pinned ? h("span", { class: "tab__pin", "aria-label": "Pinned" }, icon("pin", 12)) : null,
+          state.reports[source.id]?.busy ? Loader("Writing") : on ? h("span", { class: "sheetmenu__check" }, icon("check", 15)) : null,
+        ]),
+        wide ? h("span", { class: "boardrow__tools" }, [
+          tool("pencil", "Rename", () => { state.renaming = { id: source.id, text: source.name }; }),
+          tool("pin", source.pinned ? "Unpin" : "Pin to the top", () => setBoardMeta(source, { pinned: !source.pinned })),
+          tool("trash", "Delete", () => { closeSheets(); deleteBoard(source); }, true),
+        ]) : null,
       ]);
-    })),
-    SheetItem("plus", "New board", () => { closeSheets(); newBoard(); }),
-    active ? h("div", { class: "sheetmenu__group" }, [
+    }) : h("p", { class: "rulespop__note" }, "No board has that name.")),
+    h("button", { type: "button", class: "newboard", onClick: () => { closeSheets(); newBoard(); } }, [icon("plus", 15), "New board"]),
+    !wide && active ? h("div", { class: "sheetmenu__group" }, [
       h("p", { class: "sheetmenu__title" }, active.name),
       SheetItem("pencil", "Rename", () => { state.renaming = { id: active.id, text: active.name }; }),
-      SheetItem("pin", active.pinned ? "Unpin" : "Pin to the front", () => setBoardMeta(active, { pinned: !active.pinned })),
-      SheetItem("close", "Delete board…", () => { closeSheets(); deleteBoard(active); }, { danger: true }),
+      SheetItem("pin", active.pinned ? "Unpin" : "Pin to the top", () => setBoardMeta(active, { pinned: !active.pinned })),
+      SheetItem("trash", "Delete board…", () => { closeSheets(); deleteBoard(active); }, { danger: true }),
     ]) : null,
-  ]));
+  ]);
 };
 
-const MoreSheet = (report, ready) => {
-  const source = currentBoard();
+const MoreList = (report, ready) => {
+  const source = state.creating ? null : currentBoard();
   const mark = dataMark(source);
   const then = (action) => () => { state.moreOpen = false; action(); };
-  return Sheet("More", h("div", { class: "sheetmenu" }, [
-    report && report.versions.length > 1 ? h("div", { class: "sheetmenu__version" }, [
-      h("span", { class: "sheetmenu__label" }, ["Version", h("small", "Step back or forward through the changes")]),
+  return h("div", { class: "sheetmenu" }, [
+    viewport.compact && report && report.versions.length > 1 ? h("div", { class: "sheetmenu__version" }, [
+      h("span", { class: "sheetmenu__label" }, ["Undo or redo", h("small", `Change ${report.current + 1} of ${report.versions.length}`)]),
       History(report),
     ]) : null,
-    source ? SheetItem("database", "Data", then(() => { state.dataOpen = true; }), { meta: mark === "stale" ? "A table shows old rows" : mark === "alert" ? "An alert needs a look" : mark === "waiting" ? "A recipe waits for your approval" : source.tables?.length ? sourceMeta(source) : "No tables yet", after: mark ? h("span", { class: ["databox__dot", `is-${mark}`], "aria-hidden": "true" }) : null }) : null,
+    source ? SheetItem("database", "Data", then(() => { state.dataOpen = true; }), { meta: mark ? DATA_NEEDS[mark] : source.tables?.length ? sourceMeta(source) : "No tables yet", after: mark ? h("span", { class: ["databox__dot", `is-${mark}`], "aria-hidden": "true" }) : null }) : null,
     report && ready && report.rules.length ? SheetItem("check", plural(report.rules.length, "rule"), then(() => { state.rulesOpen = true; }), { meta: "Definitions you set for this data" }) : null,
-    report ? (ready && !report.busy
-      ? h("a", { class: "sheetmenu__item", href: exportHref(report), download: "", onClick: () => { state.moreOpen = false; } }, [h("span", { class: "sheetmenu__icon" }, icon("upload", 15)), h("span", { class: "sheetmenu__label" }, ["Export", h("small", "One HTML file that works offline")])])
+    viewport.compact && report ? (ready && !report.busy
+      ? SheetItem("upload", "Export", then(() => exportBoard(report)), { meta: "One HTML file that works offline" })
       : SheetItem("upload", "Export", null, { disabled: true })) : null,
-    report && ready && !report.busy && source ? SheetItem("refresh", "Redo this board", then(() => rebuild(source)), { meta: "Do it again, or take another direction" }) : null,
-    report ? SheetItem("code", state.showCode ? "Hide what the model wrote" : "Show what the model wrote", then(() => { state.showCode = !state.showCode; })) : null,
-    h("div", { class: "sheetmenu__sep", role: "separator" }),
+    report && ready && !report.busy && source ? SheetItem("refresh", "Start this board over", then(() => rebuild(source)), { meta: "Same data, another direction" }) : null,
+    report ? SheetItem("code", state.showCode ? "Hide the program" : "Show the program", then(() => { state.showCode = !state.showCode; }), { meta: "What the model wrote" }) : null,
+    source || report ? h("div", { class: "sheetmenu__sep", role: "separator" }) : null,
     SheetItem(theme.mode === "dark" ? "sun" : "moon", theme.mode === "dark" ? "Light theme" : "Dark theme", () => setTheme(theme.mode === "dark" ? "light" : "dark")),
-    SheetItem(state.save ? "save" : "saveOff", "Save changes", toggleSave, { meta: state.save ? "On: boards and layouts survive a reload" : "Off: a reload resets everything", after: h("span", { class: ["switch", state.save && "is-on"], "aria-hidden": "true" }) }),
-  ]));
-};
-
-// One board in the top bar. The active one has a menu: rename, pin, delete. Renaming happens in place.
-const BoardTab = (source) => {
-  const active = source.id === state.boardId && !state.creating;
-  if (state.renaming?.id === source.id) {
-    return h("form", { class: "tab is-active tab--rename", onSubmit: (event) => { event.preventDefault(); renameBoard(source); } }, [
-      Marble(source.id, 14),
-      h("input", { class: "tab__input", value: state.renaming.text, "aria-label": "Board name", maxlength: 60, autocomplete: "off", spellcheck: "false", onInput: (event) => { state.renaming.text = event.target.value; }, onBlur: () => renameBoard(source), onKeydown: (event) => { if (event.key === "Escape") state.renaming = null; }, onVnodeMounted: (vnode) => { vnode.el.focus(); vnode.el.select(); } }),
-    ]);
-  }
-  return h("div", { class: ["tabwrap", active && "is-active"], key: source.id }, [
-    h("button", { type: "button", role: "tab", "aria-selected": active, class: ["tab", active && "is-active"], title: source.name, onClick: () => selectBoard(source), onDblclick: () => { if (active) state.renaming = { id: source.id, text: source.name }; } }, [
-      Marble(source.id, 14), h("span", { class: "tab__name" }, source.name), source.pinned ? h("span", { class: "tab__pin", "aria-label": "Pinned" }, icon("pin", 11)) : null, state.reports[source.id]?.busy ? Loader("Writing") : null,
-    ]),
-    // The tab strip scrolls, so the menu is placed on the page (fixed), under the button.
-    active ? h("button", { type: "button", class: ["tab__more", state.boardMenu?.id === source.id && "is-active"], "aria-label": `Board menu: ${source.name}`, "aria-expanded": state.boardMenu?.id === source.id, onClick: (event) => { const box = event.currentTarget.getBoundingClientRect(); state.boardMenu = state.boardMenu?.id === source.id ? null : { id: source.id, left: box.left, top: box.bottom + 6 }; } }, icon("more", 13)) : null,
-    state.boardMenu?.id === source.id ? h("div", { class: "rangepop boardmenu", role: "menu", "aria-label": "Board", style: { left: `${state.boardMenu.left}px`, top: `${state.boardMenu.top}px` } }, [
-      h("button", { type: "button", role: "menuitem", class: "rangepop__item", onClick: () => { state.boardMenu = null; state.renaming = { id: source.id, text: source.name }; } }, "Rename"),
-      h("button", { type: "button", role: "menuitem", class: "rangepop__item", onClick: () => { state.boardMenu = null; setBoardMeta(source, { pinned: !source.pinned }); } }, source.pinned ? "Unpin" : "Pin to the front"),
-      h("button", { type: "button", role: "menuitem", class: "rangepop__item boardmenu__danger", onClick: () => deleteBoard(source) }, "Delete board…"),
-    ]) : null,
   ]);
 };
 
@@ -1152,14 +1213,6 @@ const dataMark = (source) => {
   const recipes = source?.recipes || [];
   return recipes.some((recipe) => recipe.stale) ? "stale" : (source?.alerts || []).some((alert) => alert.state !== "ok") ? "alert" : recipes.some((recipe) => recipe.approval !== "approved") ? "waiting" : null;
 };
-const DataBox = (source) => {
-  if (!source) return null;
-  const mark = dataMark(source);
-  return h("div", { class: "rangebox databox" }, [
-    h("button", { type: "button", class: ["btn", state.dataOpen && "is-active"], title: mark === "stale" ? "A recipe's last run failed: a table shows old rows" : mark === "alert" ? "An alert needs a look" : mark === "waiting" ? "A recipe waits for your approval" : "The tables of this board and where they came from", onClick: () => { state.dataOpen = !state.dataOpen; } }, [icon("database", 14), "Data", mark ? h("span", { class: ["databox__dot", `is-${mark}`], "aria-label": mark === "stale" ? "stale data" : mark === "alert" ? "alert" : "needs approval" }) : null]),
-    state.dataOpen ? DataPop(source) : null,
-  ]);
-};
 const DataPop = (source) => {
   const recipes = source.recipes || [];
   const names = [...(source.tables || []).map((table) => table.name), ...recipes.map((recipe) => recipe.table).filter((name) => !(source.tables || []).some((table) => table.name === name))];
@@ -1172,6 +1225,7 @@ const DataPop = (source) => {
           return h("div", { class: "datapop__item", key: name }, [
             h("span", { class: "datapop__name" }, [name, recipe?.stale ? h("span", { class: "datapop__stale" }, "stale") : null]),
             h("span", { class: "datapop__meta" }, [table ? rowsText(table.rows) : "no rows yet", origin ? ` · ${ORIGINS[origin.kind] || origin.kind}${origin.from && !["pushed", "recipe"].includes(origin.kind) ? ` ${origin.from}` : ""} · ${ago(origin.at)}` : ""]),
+            origin?.note ? h("span", { class: "datapop__meta datapop__note" }, `Read by Claude: ${origin.note}`) : null,
             recipe ? RecipeView(source, recipe) : null,
             origin?.kind === "lookup" && table ? h("div", { class: "recipe__actions" }, h("button", { type: "button", class: "btn btn--sm", onClick: () => editTable(source, name) }, [icon("pencil", 12), "Edit"])) : null,
           ]);
@@ -1179,8 +1233,8 @@ const DataPop = (source) => {
         : h("p", { class: "rulespop__note" }, "No tables yet."),
       source.alerts?.length ? h("div", { class: "datapop__list" }, source.alerts.map((alert) => AlertView(source, alert))) : null,
       h("label", { class: ["datapop__add", state.uploading && "is-busy"] }, [
-        h("input", { type: "file", accept: ".csv,.tsv,.json,.jsonl,.parquet,.sqlite,.db,.duckdb", hidden: true, onChange: (event) => { upload(event.target.files[0], source.id); event.target.value = ""; } }),
-        state.uploading ? Loader("Importing") : icon("plus", 12), state.uploading ? "Importing…" : "Add a file to this board",
+        h("input", { type: "file", hidden: true, onChange: (event) => { upload(event.target.files[0], source.id); event.target.value = ""; } }),
+        state.uploading ? Loader("Importing") : icon("plus", 12), state.uploading ? (state.learning ? "Claude is working out this file…" : "Importing…") : "Add a file to this board",
       ]),
     ]);
 };
@@ -1222,6 +1276,11 @@ const auditEntry = (report, name) => {
   const hashes = report.versions[report.current]?.hashes;
   return entry && hashes && entry.hash === hashes[name] ? entry : null;
 };
+// A block that reads a result which stopped at the row limit says so by itself: no audit has to run first.
+const CUT = "Made from part of the rows: a query stopped at the row limit";
+const isCut = (report, name) => (report.sources.cells?.[name] || []).some((query) => report.sources.queries[query]?.truncated);
+const CutMark = (name) => h("button", { type: "button", class: ["tilemark", "tilemark--warn"], title: `${CUT}. Ask for totals made in the query.`, onClick: () => { closeSheets(); state.define = null; state.typing = null; state.inspect = name; } }, [h("span", { class: "tilemark__dot", "aria-hidden": "true" }), h("span", { class: "tilemark__text" }, CUT)]);
+const queryRows = (info) => `${rowsText(info.rows ?? 0)}${info.truncated ? ", cut at the limit" : ""} · ${info.ms ?? 0} ms`;
 // The two numbers of a block were measured on the unfiltered board; with a range or a filter they are other data.
 const shownGap = (report, entry) => (report.range || report.selection ? null : entry?.gap || null);
 
@@ -1311,10 +1370,6 @@ const correct = async (report, name, text) => {
   state.define = null;
   if (await saveRule(report, rule, name)) change(report, name, `The person corrected what this block measures: ${rule}. Rewrite the block so its query follows this definition, and say the definition in its subtitle.`);
 };
-const RulesBox = (report) => (report.rules.length ? h("div", { class: "rangebox" }, [
-  h("button", { type: "button", class: ["btn", state.rulesOpen && "is-active"], title: "Definitions you set for this data", onClick: () => { state.rulesOpen = !state.rulesOpen; } }, [icon("check", 14), `${report.rules.length} ${report.rules.length === 1 ? "rule" : "rules"}`]),
-  state.rulesOpen ? RulesPop(report) : null,
-]) : null);
 const RulesPop = (report) => h("div", { class: "rangepop rulespop", role: "dialog", "aria-label": "Rules for this data" }, [
     h("p", { class: "rulespop__note" }, "Every board, change and check of this data follows these."),
     ...report.rules.map((rule) => h("div", { class: "rulespop__item", key: rule.id }, [
@@ -1404,14 +1459,14 @@ const blockTools = (report) => (cell, { startDrag, scale, move, stack, first, la
     inspecting ? h("div", { class: "proof", role: "dialog", "aria-label": "Queries behind this block" }, queries.map((query) => {
       const info = report.sources.queries[query] || {};
       return h("div", { class: "proof__item" }, [
-        h("div", { class: "proof__head" }, [h("strong", info.title || query), h("span", `${rowsText(info.rows ?? 0)} · ${info.ms ?? 0} ms`)]),
+        h("div", { class: "proof__head" }, [h("strong", info.title || query), h("span", queryRows(info))]),
         h("pre", { class: "proof__sql" }, String(info.sql || "").trim()),
       ]);
     })) : null,
     defining ? Definition(report, name, checked) : null,
   ]);
   // A block that the check marked shows what it measures at all times; a healthy block shows nothing extra.
-  const mark = checked && checked.verdict !== "ok" && !defining
+  const mark = isCut(report, name) ? (inspecting ? null : CutMark(name)) : checked && checked.verdict !== "ok" && !defining
     ? h("button", { type: "button", class: ["tilemark", `tilemark--${checked.verdict}`], title: checked.problem || checked.definition, onClick: () => { state.define = name; state.inspect = null; state.typing = null; } }, [h("span", { class: "tilemark__dot", "aria-hidden": "true" }), h("span", { class: "tilemark__text" }, checked.question && !report.rules.some((rule) => rule.topic === checked.question.id) ? `Your answer needed: ${checked.question.text}` : shownGap(report, checked)?.differs ? `${num(checked.gap.base.value)} by ${checked.gap.base.label}, ${num(checked.gap.alt.value)} by ${checked.gap.alt.label}` : checked.definition)])
     : null;
   return mark ? [bar, mark] : bar;
@@ -1425,7 +1480,7 @@ const blockTitle = (cell) => {
 const QueryList = (report, queries) => h("div", { class: "proof", role: "dialog", "aria-label": "Queries behind this block" }, queries.map((query) => {
   const info = report.sources.queries[query] || {};
   return h("div", { class: "proof__item" }, [
-    h("div", { class: "proof__head" }, [h("strong", info.title || query), h("span", `${rowsText(info.rows ?? 0)} · ${info.ms ?? 0} ms`)]),
+    h("div", { class: "proof__head" }, [h("strong", info.title || query), h("span", queryRows(info))]),
     h("pre", { class: "proof__sql" }, String(info.sql || "").trim()),
   ]);
 }));
@@ -1442,7 +1497,7 @@ const stackChrome = (report, cell, { scale, move, first, last }) => {
   const zoomed = report.zoomed === name;
   const then = (action) => () => { state.blockMenu = null; action(); };
   const trigger = h("button", { type: "button", class: ["tile__more", state.blockMenu === name && "is-active"], "aria-label": zoomed ? "Zoom out" : `Actions for ${title}`, "aria-haspopup": zoomed ? undefined : "dialog", onClick: () => { if (zoomed) toggleZoom(report, name); else { closeSheets(); state.blockMenu = name; } } }, icon(zoomed ? "collapse" : "more", zoomed ? 14 : 17));
-  const mark = checked && checked.verdict !== "ok" && state.define !== name
+  const mark = isCut(report, name) ? CutMark(name) : checked && checked.verdict !== "ok" && state.define !== name
     ? h("button", { type: "button", class: ["tilemark", `tilemark--${checked.verdict}`], onClick: () => { closeSheets(); state.define = name; } }, [h("span", { class: "tilemark__dot", "aria-hidden": "true" }), h("span", { class: "tilemark__text" }, checked.question && !report.rules.some((rule) => rule.topic === checked.question.id) ? `Your answer needed: ${checked.question.text}` : checked.definition)])
     : null;
   const menu = state.blockMenu === name ? Sheet(title, h("div", { class: "sheetmenu" }, [
@@ -1538,7 +1593,7 @@ const ping = (name) => {
   const element = document.querySelector(`.tile[data-cell="${CSS.escape(name)}"]`);
   if (!element) return;
   element.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#0071e3";
+  const accent = getComputedStyle(document.documentElement).getPropertyValue("--spark").trim() || "#ff7a2f";
   element.animate([{ boxShadow: `0 0 0 0 ${accent}` }, { boxShadow: `0 0 0 3px ${accent}`, offset: 0.3 }, { boxShadow: "0 0 0 0 transparent" }], { duration: 1100, easing: "ease-out" });
 };
 
@@ -1787,11 +1842,8 @@ const Report = (report) => {
         h("div", [h("strong", report.versions.length ? "The change did not finish." : "The board did not finish."), h("span", report.error)]),
         h("button", { type: "button", class: "btn", onClick: () => write(report, report.versions.length ? { question: runtime?.turn?.question || "" } : {}) }, "Try again"),
       ]) : null,
-      viewport.compact && (report.title || report.selection) ? h("header", { class: "report__head" }, [
-        report.title ? h("h1", { class: "report__title" }, report.title) : null,
-        report.note ? h("p", { class: "report__note", key: report.note }, report.note) : null,
-        SelectionChip(report),
-      ]) : null,
+      // In the app the bar holds the title. A phone's bar has no room for it, and a picture (morph shot) has no bar.
+      viewport.compact || SHOT ? BoardHead(report.title, report.note, viewport.compact ? SelectionChip(report) : null) : null,
       state.chat.block ? h("style", `.tile[data-cell="${CSS.escape(state.chat.block)}"] { box-shadow: 0 0 0 2px var(--accent), 0 0 0 6px var(--accent-tint), var(--shadow-card); }`) : null,
       viewport.compact && !cells.length && report.busy ? h("div", { class: "skeleton" }, [h("i", { style: { gridArea: "1 / 1 / 9 / 36" } }), h("i", { style: { gridArea: "1 / 36 / 4 / 61" } }), h("i", { style: { gridArea: "4 / 36 / 9 / 61" } }), h("i", { style: { gridArea: "9 / 1 / 13 / 21" } }), h("i", { style: { gridArea: "9 / 21 / 13 / 41" } }), h("i", { style: { gridArea: "9 / 41 / 13 / 61" } })]) : null,
       h(Board, { cells, layout: report.layout, compose: report.compose, ctx, editable: !report.busy || Boolean(report.target || report.adding || report.chatting), flash: report.flash, writing: report.busy && !report.versions.length, chrome: blockChrome(report), zoomed: report.zoomed, zoom: (name) => toggleZoom(report, name), stack: viewport.compact, onLayout: (layout) => saveLayout(report, layout) }),
@@ -1895,20 +1947,24 @@ const Picker = (picker) => {
 
 // A new board: drop a file, or start from the data of a board that exists. A board with no data yet
 // (made from the command line) gets the same drop zone, and the file goes into it.
-const Connect = (empty = null) => h("section", { class: "page page--center" }, h("div", { class: "connect" }, [
-  h("h2", { class: "connect__title" }, empty ? [`${empty.name} has no data yet.`, h("br"), h("span", "Drop a file to fill it.")] : ["Drop a data file.", h("br"), h("span", "Get a live board.")]),
-  h("p", { class: "connect__text" }, "Morph reads the data and writes a board of live blocks. Click anything to filter the rest. Point at a block to change it, move it or remove it, while everything keeps running."),
-  empty ? null : h("input", { class: "connect__name", type: "text", value: state.newName, placeholder: "Name of the new board (optional)", "aria-label": "Name of the new board", maxlength: 60, autocomplete: "off", spellcheck: "false", onInput: (event) => { state.newName = event.target.value; } }),
-  h("label", { class: ["dropzone", state.uploading && "is-busy", state.dragging && "is-over"] }, [
-    h("input", { type: "file", accept: ".csv,.tsv,.json,.jsonl,.parquet,.sqlite,.db,.duckdb", hidden: true, onChange: (event) => { upload(event.target.files[0], empty?.id || null); event.target.value = ""; } }),
-    icon("upload", 16), h("span", state.uploading ? "Importing…" : viewport.touch ? "Choose a CSV, Parquet, JSON, SQLite or DuckDB file" : "Drop a CSV, Parquet, JSON, SQLite or DuckDB file, or choose one"),
-  ]),
-  !empty && state.boards.some((source) => source.tables?.length) ? h("p", { class: "connect__or" }, "Or start a new board on a copy of a board's data") : null,
-  empty ? null : h("div", { class: "connect__list" }, state.boards.filter((source) => source.tables?.length).map((source) => h("button", { type: "button", class: "source", onClick: () => copyBoard(source) }, [
-    Marble(source.id, 34),
-    h("span", { class: "source__text" }, [h("span", { class: "source__name" }, source.name), h("span", { class: "source__meta" }, sourceMeta(source))]),
-    h("span", { class: "source__go" }, ["New board", icon("arrow", 14)]),
-  ]))),
+const Connect = (empty = null) => h("section", { class: "page start" }, h("div", { class: "start__inner" }, [
+  h(Chameleon, { aim: state.dragging ? state.dragAt : null }),
+  h("div", { class: "start__scroll" }, h("div", { class: "connect" }, [
+    h("h2", { class: "connect__title" }, empty ? [`${empty.name} has no data yet.`, h("br"), "Drop a file to fill it."] : ["Drop a data file.", h("br"), "Get a live board."]),
+    h("p", { class: "connect__text" }, "Morph reads your data and writes a board of live blocks. Then point at any block, press / and say what you want. Only that block changes."),
+    h("label", { class: ["dropzone", state.uploading && "is-busy", state.dragging && "is-over"] }, [
+      h("input", { type: "file", class: "dropzone__file", onChange: (event) => { const box = event.target.closest(".dropzone").getBoundingClientRect(); upload(event.target.files[0], empty?.id || null, null, { x: box.left + box.width * 0.5, y: box.top + box.height / 2 }); event.target.value = ""; } }),
+      h("span", { class: "dropzone__icon" }, state.uploading ? Loader("Importing") : icon("upload", 20)),
+      h("span", { class: "dropzone__text" }, [h("strong", state.uploading ? (state.learning ? "Claude is working out this file…" : "Reading your file…") : state.dragging ? "Let go. It is hungry." : viewport.touch ? "Choose a file" : "Drop a file here, or choose one"), h("span", state.uploading && state.learning ? "It writes a reader for it. This can take a minute." : "CSV, Excel, JSON, Parquet, SQLite, or any file with data in it")]),
+    ]),
+    empty ? null : h("input", { class: "connect__name", type: "text", value: state.newName, placeholder: "Name of the new board (optional)", "aria-label": "Name of the new board", maxlength: 60, autocomplete: "off", spellcheck: "false", onInput: (event) => { state.newName = event.target.value; } }),
+    !empty && state.boards.some((source) => source.tables?.length) ? h("p", { class: "connect__or" }, "Or start a new board on a copy of a board's data") : null,
+    empty ? null : h("div", { class: "connect__list" }, state.boards.filter((source) => source.tables?.length).map((source) => h("button", { type: "button", class: "source", onClick: () => copyBoard(source) }, [
+      Marble(source.id, 30),
+      h("span", { class: "source__text" }, [h("span", { class: "source__name" }, source.name), h("span", { class: "source__meta" }, sourceMeta(source))]),
+      h("span", { class: "source__go" }, ["Copy", icon("arrow", 14)]),
+    ]))),
+  ])),
 ]));
 
 const CodeDrawer = (report) => {
@@ -1926,15 +1982,7 @@ const CodeDrawer = (report) => {
 
 const App = {
   setup() {
-    fetch("/api/meta").then((response) => response.json()).then(async (meta) => {
-      let remembered = null;
-      try { remembered = localStorage.getItem("morph-save"); } catch { /* private mode */ }
-      state.save = remembered ? remembered === "on" : meta.save !== false;
-      // Saving off: every load starts from the default state.
-      if (!state.save) {
-        await setSave(false, true);
-        meta = { ...meta, boards: state.boards };
-      } else if (meta.save === false) await setSave(true);
+    fetch("/api/meta").then((response) => response.json()).then((meta) => {
       state.meta = meta;
       state.boards = meta.boards;
       let last = null;
@@ -1946,7 +1994,7 @@ const App = {
     let depth = 0;
     window.addEventListener("dragenter", (event) => { if (event.dataTransfer?.types.includes("Files")) { depth += 1; state.dragging = true; } });
     window.addEventListener("dragleave", () => { depth = Math.max(depth - 1, 0); if (!depth) state.dragging = false; });
-    window.addEventListener("dragover", (event) => event.preventDefault());
+    window.addEventListener("dragover", (event) => { event.preventDefault(); state.dragAt.x = event.clientX; state.dragAt.y = event.clientY; });
     window.addEventListener("drop", (event) => { event.preventDefault(); depth = 0; state.dragging = false; upload(event.dataTransfer?.files[0], null, { x: event.clientX, y: event.clientY }); });
     window.addEventListener("keydown", (event) => {
       // "/" or ⌘K puts the cursor in the chat from anywhere on the board.
@@ -1959,15 +2007,23 @@ const App = {
         focusChat();
         return;
       }
+      const plainKey = !typingSomewhere && !event.metaKey && !event.ctrlKey && !event.altKey;
+      if (plainKey && event.key.toLowerCase() === "b" && state.boards.length) { event.preventDefault(); openBoards(); return; }
+      // ⌘Z and ⇧⌘Z step through the changes of the board. In a field they stay with the text.
+      if (!typingSomewhere && (event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "z") {
+        const report = currentReport(), next = report ? report.current + (event.shiftKey ? 1 : -1) : -1;
+        if (report && !report.busy && !state.creating && !state.picker && next >= 0 && next < report.versions.length) { event.preventDefault(); travel(report, next); }
+        return;
+      }
       if (event.key === "Escape" && state.chat.open && !state.chat.focus) { state.chat.open = false; return; }
       if (event.key === "Escape") {
         // Esc first closes an open popover or field; with none open, it zooms out.
         const report = currentReport();
         if (state.approving) { state.approving = null; return; }
         if (state.editing) { state.editing = null; return; }
-        if (state.moreOpen || state.blockMenu || state.boardMenu?.compact) { closeSheets(); return; }
+        if (state.moreOpen || state.blockMenu || state.boardMenu) { closeSheets(); return; }
         if (state.rulesOpen) { state.rulesOpen = false; return; }
-        if (state.dataOpen || state.boardMenu) { state.dataOpen = false; state.boardMenu = null; return; }
+        if (state.dataOpen) { state.dataOpen = false; return; }
         if (state.typing?.startsWith?.("fix:")) { state.typing = null; return; }
         if (state.suggest) { state.suggest = null; return; }
         if (state.define) { state.define = null; return; }
@@ -1984,8 +2040,9 @@ const App = {
       if (state.suggest && !event.target.closest?.(".tilebar")) state.suggest = null;
       if (state.define && !event.target.closest?.(".tilebar, .tilemark")) state.define = null;
       if (state.rulesOpen && !event.target.closest?.(".rulespop, .rangebox")) state.rulesOpen = false;
-      if (state.dataOpen && !event.target.closest?.(".databox")) state.dataOpen = false;
-      if (state.boardMenu && !event.target.closest?.(".tabwrap, .boardmenu")) state.boardMenu = null;
+      if (state.dataOpen && !event.target.closest?.(".databox, .btn--alert")) state.dataOpen = false;
+      if (state.boardMenu && !event.target.closest?.(".menu, .boardname, .switcher")) { state.boardMenu = null; state.renaming = null; }
+      if (state.moreOpen && !event.target.closest?.(".morebox, .iconbtn--more")) state.moreOpen = false;
       if (state.ranging && !event.target.closest?.(".rangepop, .rangebox, .tilebar")) state.ranging = null;
       if (state.typing && !event.target.closest?.(".tilebar, .define")) state.typing = null;
       if (state.chat.open && !state.chat.focus && !event.target.closest?.(".composer, .tilebar")) state.chat.open = false;
@@ -1993,7 +2050,7 @@ const App = {
 
     return () => {
       const report = currentReport();
-      return h("div", { class: ["app", state.showCode && report && "has-code", viewport.compact && "is-compact", viewport.touch && "is-touch"], "data-mode": theme.mode }, [
+      return h("div", { class: ["app", state.showCode && report && "has-code", viewport.compact && "is-compact", viewport.touch && "is-touch", SHOT && "is-shot"], "data-mode": theme.mode }, [
         TopBar(),
         h("main", { class: "main" }, !state.meta ? null : state.creating ? Connect() : state.picker && state.picker.boardId === state.boardId ? Picker(state.picker) : report ? Report(report) : currentBoard() && !currentBoard().tables?.length ? Connect(currentBoard()) : Connect()),
         h(Transition, { name: "island" }, () => (report && !state.creating ? Island(report) : null)),
@@ -2002,7 +2059,7 @@ const App = {
         state.approving ? ApproveDialog() : null,
         state.editing ? EditDialog() : null,
         state.toast ? h("div", { class: "toast", role: "status" }, state.toast) : null,
-        state.dragging ? h("div", { class: "drop" }, h("div", { class: "drop__box" }, [icon("upload", 22), h("strong", "Drop the file"), h("span", "A new file gets a new board. A newer version of a board's file updates that board.")])) : null,
+        state.dragging && report && !state.creating ? h("div", { class: "drop" }, h("div", { class: "drop__box" }, [icon("upload", 22), h("strong", "Drop the file"), h("span", "A new file gets a new board. A newer version of a board's file updates that board.")])) : null,
       ]);
     };
   },
@@ -2011,4 +2068,6 @@ const App = {
 // Read-only handle for scripts that drive the page (the demo recording waits on it).
 window.morph = state;
 
+// Charts write their labels on a canvas, which cannot swap a font later: wait for it, but not for long.
+await Promise.race([Promise.all([document.fonts.load("12px Geist"), document.fonts.load("20px Hedvig")]), new Promise((done) => setTimeout(done, 900))]).catch(() => {});
 createApp(App).mount("#app");

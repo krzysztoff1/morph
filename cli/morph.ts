@@ -11,6 +11,7 @@ import { HOME } from "../src/home";
 import { BUNX, ROOT, shimPath, VERSION } from "../src/package";
 import { escapeForTerminal } from "../src/recipes";
 import { engineRefusal } from "./engine";
+import { findBrowser, noBrowser, takeShots } from "./shot";
 
 const HELP = `morph ${VERSION}: create and change Morph boards from a shell. A board has a name and its own data.
 
@@ -26,6 +27,9 @@ const HELP = `morph ${VERSION}: create and change Morph boards from a shell. A b
   morph status                              is the server up, which boards it has
   morph boards                              boards, their tables and programs (pinned first)
   morph board new <name> [--from <x>]       a new board: empty, from a data file, or on a copy of board <x>'s data
+        --like <board>                      with a file: also take the rules, views and editable lookup tables of
+                                            <board> (last month's), not its data. Says what does not fit
+  morph board like <board> <other>          the same for a board that is there: take them from <other>
   morph board rename <board> <name>         rename a board (its id stays)
   morph board pin|unpin <board>             pin a board to the front of the list
   morph board delete <board>                delete a board (moved to ~/.morph/trash)
@@ -37,7 +41,7 @@ const HELP = `morph ${VERSION}: create and change Morph boards from a shell. A b
   morph query <board> "<sql>"               run one read-only DuckDB SELECT on the board's data
         --name <name> [--title <text>]      save the result on the board as data.<name>
         --own                               ignore the board's date range for this query
-        --limit <n>                         rows to print (default 40)
+        --limit <n>                         rows to print (default 40, or 5 with --name)
   morph view add <board> <name> [file]      save SQL (stdin or file) as a board view: saved queries read it
                                             like a table (select … from <name>); the board's queries run again
   morph view list <board>                   the board's views: columns, rows and SQL
@@ -45,6 +49,9 @@ const HELP = `morph ${VERSION}: create and change Morph boards from a shell. A b
   morph data add <board> <file> [table]     add a data file's tables (CSV, TSV, JSON, Parquet, SQLite, DuckDB)
                                             or copy tables from Postgres, once and read-only: <file> is a URL
                                             (postgres://user@host/db), [table] picks one table
+        --append                            add the file's rows to <table> (the next month of an export) and skip the
+                                            rows it already has. The columns must be the same. Prints how many
+                                            rows were added and skipped
   morph data push <board> <table> <file>    load rows (.json array or .csv) as a table; makes the board if needed
         --editable                          a small lookup table (merchant → category, pattern → label) that
                                             the person can edit in the page (Data → the table → Edit)
@@ -54,6 +61,11 @@ const HELP = `morph ${VERSION}: create and change Morph boards from a shell. A b
   morph rule remove <board> <rule>          remove a rule
   morph open <board>                        show the board in the browser
         --print                             only print the URL (also when MORPH_NO_BROWSER is set)
+  morph shot <board> [--block <name>]       save pictures of the board (PNG): the top section and the detail section, or
+                                            one block. Prints their paths and what does not show (cut labels, bars with
+                                            no name). Uses an installed Chrome, Chromium, Edge or Brave, headless
+        --width <px>                        width of the window (default 1440, at least 800)
+        --out <dir>                         folder for the files (default <home>/shots/<board>)
   morph recipe add <board> <table> --every <when> [--format json|csv|ndjson] [--mode replace|append] [--cwd <dir>] -- <command…>
                                             a saved command whose output becomes <table>, run on a timer
                                             (<when>: 30s, 15m, 2h, 1d or cron "*/15 * * * *"). It runs only
@@ -80,7 +92,8 @@ const HELP = `morph ${VERSION}: create and change Morph boards from a shell. A b
                                             MORPH_CLAUDE_EFFORT, PORT, MORPH_NOTIFY) wins over the file.
   morph skill install [--dir <dir>] [--force]  install the Claude Code skill (default ~/.claude/skills); --force
                                             replaces another tool's morph skill (kept as .bak)
-  morph skill reference                     print the skill's reference (generated from src/prompt.md)
+  morph skill reference [components]        print the skill's reference (generated from src/prompt.md): the core, or the
+                                            helpers and components
 
   --json                                    print the server's JSON answer
 
@@ -97,13 +110,13 @@ for (let index = 0; index < argv.length; index++) {
   if (/^--[a-z-]+$/.test(arg)) {
     const key = arg.slice(2);
     const next = argv[index + 1];
-    if (["name", "title", "limit", "note", "url", "dir", "from", "every", "format", "mode", "cwd", "topic", "block", "above", "below"].includes(key) && next !== undefined) { flags[key] = next; index++; }
+    if (["name", "title", "limit", "note", "url", "dir", "from", "every", "format", "mode", "cwd", "topic", "block", "above", "below", "width", "out", "like"].includes(key) && next !== undefined) { flags[key] = next; index++; }
     else flags[key] = true;
   } else if (arg === "-h") flags.help = true;
   else args.push(arg);
 }
 
-const die = (message: string, code = 1): never => {
+const die: (message: string, code?: number) => never = (message, code = 1) => {
   console.error(`morph: ${message}`);
   process.exit(code);
 };
@@ -218,14 +231,19 @@ const readInput = async (file?: string) => {
 };
 
 // Sends a data file: into board `id`, or (no id) as a new board with this name.
-const upload = (file: string, id: string, name: string, table?: string) => {
+const upload = (file: string, id: string, name: string, table?: string, append = false) => {
   if (!existsSync(file)) die(`no file ${file}`);
   const form = new FormData();
-  const fileName = table ? `${table.toLowerCase().replace(/[^a-z0-9]+/g, "_")}${extname(file)}` : basename(file);
+  const fileName = table && !append ? `${table.toLowerCase().replace(/[^a-z0-9]+/g, "_")}${extname(file)}` : basename(file);
   form.append("file", new File([readFileSync(file)], fileName));
   if (name) form.append("name", name);
-  return call("POST", `/api/upload${id ? `?board=${encodeURIComponent(id)}` : ""}`, undefined, form);
+  if (!readsDirectly(fileName)) console.log("Claude reads this kind of file first: it writes a small reader for it. This can take a minute.");
+  const show = (body: any) => { if (body?.note) console.log(`read by Claude: ${body.note}`); return body; };
+  return call("POST", `/api/upload${id ? `?board=${encodeURIComponent(id)}${append ? `&append=${encodeURIComponent(table!)}` : ""}` : ""}`, undefined, form).then(show);
 };
+
+// The same list as in src/transform.ts, which this command does not load: it brings the whole engine with it.
+const readsDirectly = (name: string) => /\.(csv|tsv|json|jsonl|ndjson|parquet|pq|sqlite3?|db|duckdb)$/i.test(name);
 
 const isPostgres = (text: string) => /^postgres(ql)?:\/\//i.test(text);
 
@@ -245,6 +263,19 @@ const printChecks = (board: any) => {
   const found = (board.blocks ?? []).flatMap((block: any) => (block.lint ?? []).map((item: any) => `  ${item.level === "fix" ? "FIX  " : "check"} ${block.name}: ${item.text}`));
   if (found.length) console.log(`\ndata check (numbers that can mislead; fix the FIX lines with a patch):\n${found.join("\n")}`);
 };
+const printLike = (taken: any) => {
+  const renamed = Object.entries<string>(taken.tables).map(([before, after]) => (before === after ? after : `${before} → ${after}`));
+  console.log(`from ${taken.from}, without its data: ${taken.rules} rules, ${taken.views.length} views${taken.views.length ? ` (${taken.views.join(", ")})` : ""}, ${taken.lookups.length} lookup tables${taken.lookups.length ? ` (${taken.lookups.map((item: any) => `${item.name}, ${item.rows} rows`).join("; ")})` : ""}`);
+  if (renamed.length) console.log(`tables with the same columns: ${renamed.join(", ")}`);
+  if (taken.notes.length) console.log(`look at these:\n${taken.notes.map((note: string) => `  ${note}`).join("\n")}`);
+  console.log("Not taken: the program, its saved queries, recipes and alerts.");
+};
+// What an open page found: errors, blocks that draw nothing, and (when it could look at the drawn board) what a reader
+// cannot see: cut labels, bars with no name, hidden captions.
+const pageReport = (checked: string[], looked: string | null, id: string) => {
+  const seen = looked ? `looked at it in a ${looked} window` : `could not look at how it is drawn (it is in the background, on a small screen, or shows a filter): morph shot ${id} does`;
+  return checked.length ? `the page ran it and ${seen}. It found:\n${checked.map((line) => `  ${line}`).join("\n")}` : `the page ran it: no problems. It ${seen}.`;
+};
 const printBoard = (board: any) => {
   if (board.version < 0) {
     console.log(`board ${board.id}: no program yet. Write one with: morph board write ${board.id}`);
@@ -253,7 +284,7 @@ const printBoard = (board: any) => {
   }
   console.log(`board ${board.id} · version ${board.version} · ${board.blocks.length} blocks`);
   if (board.stale) console.log(`\nSTALE: the data changed and the board's saved queries no longer run (${board.stale.error}). It shows the rows from before.`);
-  if (board.checked?.length) console.log(`\nproblems the page found:\n${board.checked.map((line: string) => `  ${line}`).join("\n")}`);
+  if (board.checked?.length) console.log(`\n${pageReport(board.checked, board.looked, board.id)}`);
   console.log("\nblocks:");
   for (const block of board.blocks) console.log(`  ${block.name}${block.title ? `  "${block.title}"` : ""}${block.reads.length ? `  reads ${block.reads.map((name: string) => `data.${name}`).join(", ")}` : ""}${block.audit ? `  [${block.audit.verdict}]` : ""}`);
   printChecks(board);
@@ -357,7 +388,7 @@ const setup = async () => {
   const dir = typeof flags.dir === "string" ? flags.dir : skillsDir();
   let skill: ReturnType<typeof installSkill>;
   try { skill = installSkill(dir, undefined, Boolean(flags.force)); } catch (error) { return die((error as Error).message); }
-  console.log(`skill: ${skill.status} in ${skill.target} (SKILL.md, reference.md)`);
+  console.log(`skill: ${skill.status} in ${skill.target} (SKILL.md, reference.md, components.md)`);
   console.log(`command for the skill: ${skill.bin}`);
   await ensure(true);
   const status = await call("GET", "/api/status");
@@ -442,7 +473,8 @@ if (!command || command === "setup") {
 } else if (command === "query") {
   const id = need(sub, "board");
   const sql = rest.length ? rest.join(" ") : await readInput("-");
-  const result = await call("POST", "/api/query", { board: id, sql, name: flags.name || undefined, title: flags.title || undefined, range: flags.own ? "own" : "board", limit: flags.limit ? Number(flags.limit) : 40 });
+  // A saved query needs a look at its shape only. Inside a board turn the model reads the rows here, so it gets them.
+  const result = await call("POST", "/api/query", { board: id, sql, name: flags.name || undefined, title: flags.title || undefined, range: flags.own ? "own" : "board", limit: flags.limit !== undefined ? Number(flags.limit) : flags.name && !ENGINE_RUN ? 5 : 40 });
   output(result, () => {
     console.log(table(result.columns, result.rows));
     const shown = result.rows.length < result.row_count ? `${result.rows.length} of ${result.row_count} rows` : `${result.row_count} rows`;
@@ -451,8 +483,28 @@ if (!command || command === "setup") {
 } else if (command === "board" && sub === "new") {
   const name = need(rest.join(" ").trim(), "board name");
   const from = typeof flags.from === "string" ? flags.from : null;
+  const model = typeof flags.like === "string" ? boardFromLink(flags.like) : null;
+  if (flags.like && (!model || !from || !(isPostgres(from) || existsSync(from)))) die("--like takes a board, and needs a data file: morph board new <name> --from <file> --like <board>. (--from <board> copies a board with its data.)");
+  // Asked before the board is made, so a wrong id leaves nothing behind.
+  if (model) await call("GET", `/api/boards/${encodeURIComponent(model)}`);
   const made = from && isPostgres(from) ? await call("POST", "/api/import", { name, url: from }) : from && existsSync(from) ? await upload(from, "", name) : await call("POST", "/api/boards", { name, from: from || undefined });
-  output(made, () => console.log(`board ${made.id} "${made.name}"${made.tables?.length ? `: ${made.tables.map((item: any) => `${item.name}(${item.rows})`).join(", ")}` : ": no data yet. Add some with morph data add or morph data push"}`));
+  const taken = model ? await call("POST", `/api/boards/${encodeURIComponent(made.id)}/like`, { from: model }) : null;
+  output(taken ? { ...made, like: taken } : made, () => {
+    console.log(`board ${made.id} "${made.name}"${made.tables?.length ? `: ${made.tables.map((item: any) => `${item.name}(${item.rows})`).join(", ")}` : ": no data yet. Add some with morph data add or morph data push"}`);
+    if (taken) printLike(taken);
+    // Only said, never done: the person may want a board that starts from nothing.
+    else if (made.similar?.length) {
+      const [first] = made.similar;
+      const has = (item: any) => [item.views && `${item.views} views`, item.lookups && `${item.lookups} lookup tables`].filter(Boolean).join(", ");
+      console.log(`The file has the same columns as ${made.similar.map((item: any) => `${item.table} on the board ${item.board} ("${item.name}"${has(item) ? `, ${has(item)}` : ""})`).join("; ")}. Nothing was copied.
+  its rules, views and lookup tables for this board: morph board like ${made.id} ${first.board}   (next time: board new … --like ${first.board})
+  or these rows on that board: morph data add ${first.board} <file> ${first.table} --append`);
+    }
+  });
+} else if (command === "board" && sub === "like") {
+  const id = need(rest[0], "board id");
+  const taken = await call("POST", `/api/boards/${encodeURIComponent(id)}/like`, { from: need(rest[1], "board to take the rules, views and lookup tables from") });
+  output(taken, () => printLike(taken));
 } else if (command === "board" && ["rename", "pin", "unpin"].includes(sub ?? "")) {
   const id = need(rest[0], "board id");
   const body = sub === "rename" ? { name: need(rest.slice(1).join(" ").trim(), "new name") } : { pinned: sub === "pin" };
@@ -473,17 +525,18 @@ if (!command || command === "setup") {
       ? await call("PUT", `/api/boards/${encodeURIComponent(id)}`, { program: text, note: flags.note || undefined })
       : await call("POST", `/api/boards/${encodeURIComponent(id)}/patch`, { patch: text, note: flags.note || undefined });
     // An open page runs the new version and reports what it found; wait a moment for that.
-    let checked = board.checked;
-    for (let tries = 0; checked === null && board.tabs > 0 && tries < 20; tries++) {
+    // It answers after its charts have drawn, so it can also say what does not show.
+    let { checked, looked } = board;
+    for (let tries = 0; checked === null && board.tabs > 0 && tries < 45; tries++) {
       await Bun.sleep(200);
-      checked = (await call("GET", `/api/boards/${encodeURIComponent(id)}`)).checked;
+      ({ checked, looked } = await call("GET", `/api/boards/${encodeURIComponent(id)}`));
     }
-    output({ ...board, checked }, () => {
+    output({ ...board, checked, looked }, () => {
       console.log(`board ${board.id} · version ${board.version} · ${board.blocks.length} blocks: ${board.blocks.map((block: any) => block.name).join(", ")}`);
-      console.log(checked === null ? `no open page shows board ${board.id}, so its blocks were not run yet. morph open ${board.id} shows it.` : checked.length ? `the page found problems:\n${checked.map((line: string) => `  ${line}`).join("\n")}` : "the page ran it: no problems");
+      console.log(checked === null ? `no open page shows board ${board.id}, so its blocks were not run yet. morph open ${board.id} shows it.` : pageReport(checked, looked, board.id));
       printChecks(board);
     });
-  } else die(`unknown board command ${sub ?? ""}. Use new, get, write, patch, rename, pin, unpin or delete.`);
+  } else die(`unknown board command ${sub ?? ""}. Use new, like, get, write, patch, rename, pin, unpin or delete.`);
 } else if (command === "rule" || command === "rules") {
   // The person's rules for a board: their answers to questions and their corrections. Every later board turn,
   // check and goal proposal of that board follows them.
@@ -526,8 +579,19 @@ if (!command || command === "setup") {
   } else die("use: morph view add <board> <name> [file], morph view list <board>, or morph view remove <board> <name>");
 } else if (command === "data" && sub === "add") {
   const [id, file] = [need(rest[0], "board"), need(rest[1], "file")];
-  const result = isPostgres(file) ? await call("POST", "/api/import", { board: id, url: file, table: rest[2] }) : await upload(file, id, "", rest[2]);
-  output(result, () => console.log(`board ${result.id} "${result.name}": ${result.tables.map((item: any) => `${item.name}(${item.rows})`).join(", ")}${result.refreshed ? ` · the board's queries ran again (${result.refreshed.queries})` : ""}`));
+  if (flags.append) {
+    if (isPostgres(file)) die("--append takes a data file. For a database, use a recipe that replaces the table.");
+    const target = need(rest[2], "table to append to: morph data add <board> <file> <table> --append");
+    const result = await upload(file, id, "", target, true);
+    const { added, skipped, rows, within } = result.appended;
+    output(result, () => {
+      console.log(`board ${result.id} · table ${target}: added ${added} rows, skipped ${skipped} that were there already, ${rows} rows now${result.refreshed ? ` · the board's queries ran again (${result.refreshed.queries})` : ""}`);
+      if (within) console.log(`check: ${within.rows} of the added rows ${within.rows === 1 ? "falls" : "fall"} on days that the table already covered (${within.column} ${within.from} to ${within.to})${skipped ? "" : ", and no row was the same, so the two files may write the same rows in another way"}. A pending row that was booked later with other text is such a row: then both are in the table now. Look at them before you trust the totals.`);
+    });
+  } else {
+    const result = isPostgres(file) ? await call("POST", "/api/import", { board: id, url: file, table: rest[2] }) : await upload(file, id, "", rest[2]);
+    output(result, () => console.log(`board ${result.id} "${result.name}": ${result.tables.map((item: any) => `${item.name}(${item.rows})`).join(", ")}${result.refreshed ? ` · the board's queries ran again (${result.refreshed.queries})` : ""}`));
+  }
 } else if (command === "data") {
   if (sub !== "push") die("use: morph data add <board> <file> [table], or morph data push <board> <table> <file.json|file.csv>");
   const [id, name, file] = [need(rest[0], "board"), need(rest[1], "table"), rest[2]];
@@ -610,6 +674,30 @@ if (!command || command === "setup") {
     openUrl(focus.url);
     console.log(`opened ${focus.url}`);
   }
+} else if (command === "shot") {
+  const id = need(sub, "board");
+  const width = flags.width === undefined ? 1440 : Number(flags.width);
+  if (!Number.isInteger(width) || width < 800 || width > 3840) die("--width is a number of pixels from 800 to 3840.");
+  const board = await call("GET", `/api/boards/${encodeURIComponent(id)}`);
+  if (board.version < 0) die(`board ${id} has no program yet, so there is nothing to show.`);
+  const block = typeof flags.block === "string" ? flags.block : null;
+  if (flags.block !== undefined && !board.blocks.some((item: any) => item.name === block)) die(`no block ${block ?? ""} on board ${id}. Blocks: ${board.blocks.map((item: any) => item.name).join(", ")}`, 3);
+  const browser = findBrowser();
+  const url = `${BASE}/?board=${encodeURIComponent(id)}`;
+  if (!browser) die(noBrowser(process.env, url), 4);
+  let taken: Awaited<ReturnType<typeof takeShots>>;
+  try {
+    taken = await takeShots(browser!, { url: `${url}&shot`, out: resolve(typeof flags.out === "string" ? flags.out : join(HOME, "shots", id)), width, height: Math.round(Math.min(Math.max(width * 0.6, 720), 1200)), block });
+  } catch (error) { die(`no picture of board ${id}: ${(error as Error).message}. The board itself is at ${url}`); }
+  const { look, shots } = taken!;
+  if (!shots.length) die(`the cell ${block} of board ${id} draws nothing by itself.`, 3);
+  const problems = look.problems!.filter((line) => !block || line.startsWith(`block ${block}:`) || line.startsWith(`block "${block}":`));
+  output({ board: id, version: board.version, width, shots, problems }, () => {
+    console.log(`board ${id} · version ${board.version} · ${width} px wide${look.settled ? "" : " · it still moved when the picture was taken"}`);
+    for (const shot of shots) console.log(`  ${shot.name.padEnd(8)} ${shot.path}`);
+    console.log(problems.length ? `what does not show as it should:\n${problems.map((line) => `  ${line}`).join("\n")}` : "no problems found on it.");
+    console.log("Look at the pictures before you say that the board is done.");
+  });
 } else if (command === "stop") {
   process.env.MORPH_NO_START = "1";
   await call("POST", "/api/stop", {});
@@ -654,8 +742,8 @@ if (!command || command === "setup") {
     try { skill = installSkill(typeof flags.dir === "string" ? flags.dir : undefined, undefined, Boolean(flags.force)); } catch (error) { die((error as Error).message); }
     console.log(`skill: ${skill.status} in ${skill.target}; it runs ${skill.bin}`);
   }
-  else if (sub === "reference") console.log(reference());
-  else die("use: morph skill install [--dir <skills dir>], or morph skill reference");
+  else if (sub === "reference" && (!rest.length || ["core", "components"].includes(rest[0]))) console.log(reference(rest[0] === "components" ? "components" : "core"));
+  else die("use: morph skill install [--dir <skills dir>], or morph skill reference [components]");
 } else {
   die(`unknown command ${command}. See morph --help.`);
 }

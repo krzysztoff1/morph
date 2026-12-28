@@ -35,7 +35,7 @@ const TOOL = {
 
 export type Emit = (type: string, payload?: Record<string, unknown>) => void;
 export type Version = { question: string; cells: Cell[]; code: string; patch: string };
-export type Table = { columns: string[]; rows: unknown[][]; sql: string; title: string; ms: number; own?: boolean; undated?: Record<string, number> };
+export type Table = { columns: string[]; rows: unknown[][]; sql: string; title: string; ms: number; own?: boolean; undated?: Record<string, number>; truncated?: boolean };
 // `probe` runs a query with statements of the host's own first (temporary views that narrow a table), for checks.
 export type Runner = { query(sql: string, own?: boolean): Promise<{ columns: string[]; rows: unknown[][]; ms: number; truncated: boolean }>; probe?(sql: string, views: string[]): Promise<{ rows: unknown[][] }> };
 export type PageBrief = { brief: string };
@@ -224,7 +224,7 @@ export class Agent {
       const own = args.range === "own";
       const result = await this.db.query(args.sql, own);
       const undated = this.facts && this.db.probe ? await probeUndated(String(args.sql), this.facts.traps, this.facts.tableNames, (sql, views) => this.db.probe!(sql, views), this.facts.views) : undefined;
-      this.session.tables.set(name, { columns: result.columns, rows: result.rows, sql: String(args.sql), title, ms: result.ms, own, ...(undated ? { undated } : {}) });
+      this.session.tables.set(name, { columns: result.columns, rows: result.rows, sql: String(args.sql), title, ms: result.ms, own, ...(result.truncated ? { truncated: true } : {}), ...(undated ? { undated } : {}) });
       this.emit("query", { id: call.call_id, name, title, state: "done", rows: result.rows.length, ms: result.ms });
       const shown = result.rows.slice(0, ROWS_FOR_MODEL);
       const note = result.rows.length > shown.length ? `You see the first ${shown.length} rows; data.${name} holds all ${result.rows.length}.` : undefined;
@@ -256,7 +256,7 @@ export class Agent {
 
 // For each cell, the queries whose results it reads. This is what the "data" view of a block shows.
 export const describe = (session: Session) => ({
-  queries: Object.fromEntries([...session.tables].map(([name, table]) => [name, { title: table.title, sql: table.sql, rows: table.rows.length, ms: table.ms, own: Boolean(table.own) }])),
+  queries: Object.fromEntries([...session.tables].map(([name, table]) => [name, { title: table.title, sql: table.sql, rows: table.rows.length, ms: table.ms, own: Boolean(table.own), truncated: Boolean(table.truncated) }])),
   cells: Object.fromEntries(session.cells.map((cell) => [cell.name, [...new Set([...cell.source.matchAll(/\bdata\.([A-Za-z_]\w*)/g)].map((match) => match[1]))].filter((name) => session.tables.has(name))])),
 });
 

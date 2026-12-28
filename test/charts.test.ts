@@ -2,13 +2,14 @@
 // ECharts refuses fails here.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
-let chartOption: (kind: string, spec: unknown) => any;
+let chartOption: (kind: string, spec: unknown, size?: { width: number; height: number }) => any;
+let foldSankey: (links: unknown[], most: number, keep?: string[]) => { links: any[]; folded: any };
 let draw: (kind: string, spec: unknown) => string;
 beforeAll(async () => {
   // The page's modules touch the document for the theme; a bare stand-in is enough to build options.
   Object.assign(globalThis, { document: { documentElement: { dataset: {} }, querySelector: () => null, createElement: () => ({ setAttribute() {}, style: {} }) }, localStorage: { getItem: () => null, setItem() {} }, matchMedia: () => ({ matches: false, addEventListener() {} }) });
   // @ts-expect-error: a plain browser module with no types.
-  ({ chartOption } = await import("../web/charts.js"));
+  ({ chartOption, foldSankey } = await import("../web/charts.js"));
   const echarts = await import("echarts");
   echarts.setPlatformAPI({ measureText: (text: string) => ({ width: String(text).length * 6.6 }) });
   draw = (kind, spec) => {
@@ -49,6 +50,48 @@ test("a picked node dims the links that do not touch it", () => {
   const series = chartOption("Sankey", { data: flow, source: "from", target: "to", value: "amount", selected: "Left over" }).option.series[0];
   const opacity = (target: string) => series.links.find((link: any) => link.target === target).lineStyle.opacity;
   expect(opacity("Left over")).toBeGreaterThan(opacity("Groceries"));
+});
+
+const spending = (names: string[]) => names.map((to, index) => ({ from: "Income", to, amount: 4000 / (index + 1) ** 1.6 }));
+test("a sankey makes room for its longest label, and shortens a name before it cuts a number", () => {
+  const data = spending(["Groceries", "Subscriptions, digital games and other small things"]);
+  const spec = { data, source: "from", target: "to", value: "amount", format: { __fmt: "money", currency: "PLN" } };
+  const wide = chartOption("Sankey", spec, { width: 900, height: 400 }).option.series[0];
+  expect(wide.label.formatter({ name: data[1].to })).toBe(`{name|${data[1].to}}  1,320 zł`);
+  // 6.6 px per letter here: the margin holds the whole label.
+  expect(wide.right).toBeGreaterThanOrEqual(`${data[1].to}  1,320 zł`.length * 6.6);
+  const narrow = chartOption("Sankey", spec, { width: 300, height: 400 }).option.series[0];
+  expect(narrow.right).toBe(150);
+  expect(narrow.label.formatter({ name: data[1].to })).toMatch(/^\{name\|Subscr.*…\} {2}1,320 zł$/);
+});
+
+test("small end nodes of a sankey fold into one with the same total, under a name that no category has", () => {
+  const names = ["Groceries", "Housing", "Other", "All other", "Books", "Pets", "Garden", "Fees", "Parking", "Gifts"];
+  const data = spending(names);
+  const total = (rows: any[], key: string) => rows.reduce((sum, row) => sum + row[key], 0);
+  const spec = { data, source: "from", target: "to", value: "amount" };
+  const built = chartOption("Sankey", spec, { width: 600, height: 160 });
+  const series = built.option.series[0];
+  const folded = series.data.at(-1).name;
+  expect(names).not.toContain(folded);
+  expect(folded).toMatch(/^All other \(\d+ small\)$/);
+  expect(series.data.map((node: any) => node.name)).toContain("Other");
+  expect(total(series.links, "value")).toBeCloseTo(total(data, "amount"));
+  const tip = built.option.tooltip.formatter({ dataType: "node", name: folded });
+  expect(tip).toContain("Parking");
+  expect(tip).toContain("Fees");
+  expect(built.select({ dataType: "node", name: folded })).toBeNull();
+  // Every label that is left gets its line.
+  expect(series.nodeGap).toBeGreaterThanOrEqual(12);
+  // In a large box nothing folds, and a picked node never does.
+  expect(chartOption("Sankey", spec, { width: 600, height: 500 }).option.series[0].data).toHaveLength(names.length + 1);
+  expect(chartOption("Sankey", { ...spec, selected: "Parking" }, { width: 600, height: 160 }).option.series[0].data.map((node: any) => node.name)).toContain("Parking");
+  // Two sources keep their own part of the folded node, and a step in the middle never folds.
+  const steps = foldSankey([{ source: "A", target: "Mid", value: 5 }, { source: "Mid", target: "x", value: 1 }, { source: "A", target: "y", value: 2 }, { source: "Mid", target: "big", value: 4 }], 2);
+  expect(steps.folded.items).toEqual([{ name: "y", value: 2 }, { name: "x", value: 1 }]);
+  expect(steps.links).toContainEqual({ source: "Mid", target: "All other", value: 1 });
+  expect(steps.links).toContainEqual({ source: "A", target: "All other", value: 2 });
+  expect(steps.links).toContainEqual({ source: "A", target: "Mid", value: 5 });
 });
 
 test("a stacked bar chart stacks each sign on its side of the axis and rounds the far end of a negative bar", () => {
@@ -118,4 +161,23 @@ test("a scatter of thousands of records: logarithmic axis, small dots, the media
   expect(median.data.at(-1)[1]).toBe(0.01);
   expect([0.001, 1, 10000].map(option.yAxis.axisLabel.formatter)).toEqual(["0.001", "1", "10K"]);
   expect(draw("Scatter", { data: rows, x: "year", y: "kg", logY: true, median: true })).toContain("<svg");
+});
+
+test("a step chart keeps the small rises that ECharts leaves out, so a flat part is not a slope", async () => {
+  // @ts-expect-error: a plain browser module with no types.
+  const { exactSteps } = await import("../web/charts.js");
+  const echarts = await import("echarts");
+  const rows = ["Sep", "Oct"].flatMap((month, at) => Array.from({ length: 31 }, (_, day) => ({ month, day: day + 1, total: day * 3 + at + (day > 9 ? 900 : 0) })));
+  const chart = echarts.init(null, null, { renderer: "svg", ssr: true, width: 640, height: 200 });
+  chart.setOption({ ...chartOption("LineChart", { data: rows, x: "day", y: "total", by: "month", step: true }).option, animation: false });
+  const lines = () => (chart.getZr().storage as any).getDisplayList(true).filter((item: any) => item.type === "ec-polyline");
+  // If this fails after an update of ECharts, the workaround may no longer be needed.
+  expect(lines().map((line: any) => line.segmentIgnoreThreshold)).toEqual([2, 2]);
+  exactSteps(chart);
+  expect(lines().map((line: any) => line.segmentIgnoreThreshold)).toEqual([0, 0]);
+  for (const line of lines()) {
+    const points = line.shape.points;
+    for (let index = 2; index < points.length; index += 2) expect(points[index] === points[index - 2] || points[index + 1] === points[index - 1]).toBe(true);
+  }
+  chart.dispose();
 });

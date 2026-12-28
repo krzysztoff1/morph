@@ -6,7 +6,7 @@ import { cssColor, PALETTE } from "/assets/charts.js";
 import { gap as formatGap } from "/assets/format.js";
 import { theme, colors, tune } from "/assets/theme.js";
 
-const MONO = "-apple-system, BlinkMacSystemFont, system-ui, Geist, sans-serif";
+const MONO = "Geist, -apple-system, BlinkMacSystemFont, system-ui, sans-serif";
 const COMPOUNDS = { SOFT: "#FF4D5E", MEDIUM: "#FFD23D", HARD: "#F2F4F7", INTERMEDIATE: "#43D675", WET: "#4DA3FF" };
 
 export const fitCanvas = (canvas) => {

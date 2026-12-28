@@ -1,4 +1,4 @@
-// The first lines of the Launch Library 2 export, unchanged.
+// The first lines of video/data/launches/launches.csv, unchanged.
 window.RAW=[
 "id,name,net,date,provider,provider_type,country,rocket,rocket_family,mission_type,orbit,status,success,pad,site,latitude,longitude",
 "32f98a5d-b605-4e18-9b92-9dbd59f0681f,Falcon 9 Block 5 | Starlink Group 8-8,2024-06-08 12:58:00,2024-06-08,SpaceX,Commercial,United States,Falcon 9,Falcon,Communications,LEO,Success,1,Space Launch Complex 4E,Vandenberg,34.632,-120.611",

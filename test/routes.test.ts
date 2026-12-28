@@ -420,3 +420,38 @@ test("new rows run the board's alerts, and new data checks and failed recipes gi
   expect((await call(`${base}/orders`, { method: "DELETE", body: {} })).status).toBe(200);
   expect((await call(base)).body.alerts).toEqual([]);
 });
+
+test("a page says if it could look at the drawn board, and a background tab does not hide what a visible one saw", async () => {
+  await call("/api/data?board=look&table=t&format=json", { method: "POST", body: { text: JSON.stringify([{ a: 1 }]) } });
+  await call("/api/query", { method: "POST", body: { board: "look", sql: "select a from t", name: "q" } });
+  await call("/api/boards/look", { method: "PUT", body: { program: "@cell a\n<Card title=\"A\">\n  <Table rows={data.q} />\n</Card>\n" } });
+  const report = (body: object) => call("/api/health", { method: "POST", body: { board: "look", version: 0, ...body } });
+  await report({ problems: [], looked: null });
+  expect((await call("/api/boards/look")).body).toMatchObject({ checked: [], looked: null });
+  await report({ problems: ["block a: FIX: x"], looked: "1280×800" });
+  await report({ problems: [], looked: null });
+  expect((await call("/api/boards/look")).body).toMatchObject({ checked: ["block a: FIX: x"], looked: "1280×800" });
+});
+
+test("a board takes the rules, views and lookup tables of another one, not its data, and matches are only named", async () => {
+  const rows = (month: string) => ({ body: { text: `paid_on,shop,amount\n2026-${month}-01,Grocer,-20.5\n2026-${month}-02,Books,-9\n` }, method: "POST" });
+  await call("/api/data?board=month-one&table=sep&format=csv", rows("09"));
+  await call("/api/data?board=month-one&table=kinds&format=csv&editable=1", { method: "POST", body: { text: "shop,kind\nGrocer,Food\n" } });
+  await call("/api/boards/month-one/views", { method: "POST", body: { name: "spend", sql: "select s.shop, k.kind, -sep.amount as spent from sep join sep s using (shop) left join kinds k on k.shop = sep.shop" } });
+  await call("/api/boards/month-one/rules", { method: "POST", body: { text: "Rows of sep with no kind are Other.", topic: "kinds" } });
+  await call("/api/data?board=month-two&table=oct&format=csv", rows("10"));
+  await call("/api/schema?board=month-one");
+  const done = await call("/api/boards/month-two/like", { method: "POST", body: { from: "month-one" } });
+  expect(done.body).toMatchObject({ rules: 1, tables: { sep: "oct" }, lookups: [{ name: "kinds", rows: 1 }], views: ["spend"], notes: [] });
+  expect((await call("/api/query", { method: "POST", body: { board: "month-two", sql: "select kind, spent from spend order by spent" } })).body.rows).toEqual([[null, 9], ["Food", 20.5]]);
+  const schema = (await call("/api/schema?board=month-two")).body;
+  expect(schema.tables.map((table: any) => table.name).sort()).toEqual(["kinds", "oct"]);
+  expect(schema.docs).toContain("Rows of oct with no kind are Other.");
+  expect(store.meta("month-two").origins.kinds.kind).toBe("lookup");
+  // The first board is as it was, and a second time changes nothing silently.
+  expect((await call("/api/query", { method: "POST", body: { board: "month-one", sql: "select count(*) from sep" } })).body.rows).toEqual([[2]]);
+  const again = await call("/api/boards/month-two/like", { method: "POST", body: { from: "month-one" } });
+  expect(again.body).toMatchObject({ rules: 0, views: [], lookups: [] });
+  expect(again.body.notes.join("\n")).toContain("view spend was not copied: the board has something with that name");
+  expect((await call("/api/boards/month-two/like", { method: "POST", body: { from: "nope" } })).status).toBe(404);
+});

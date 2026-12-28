@@ -18,7 +18,7 @@ const MIN_W = 12;
 const MIN_H = 7;
 export const GAP = 12;
 // The smallest size in pixels at which a block can still be read.
-const READABLE = { block: [280, 164], stats: [210, 92] };
+const READABLE = { block: [280, 160], stats: [210, 84] };
 // Area weight and the width-to-height shape each size asks for. The hero weight is a floor: the real
 // weight comes from the share of the screen that a hero takes (see HERO_SHARE).
 export const SIZES = { hero: [6, 1.7], wide: [3, 2.6], tall: [3, 0.85], normal: [2.4, 1.5], small: [1.4, 1.4], strip: [1.3, 3.6], banner: [2, 6], column: [3, 0.45], detail: [1, 1.6], detail_full: [1, 3.2] };

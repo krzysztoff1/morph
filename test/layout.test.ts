@@ -134,3 +134,11 @@ describe("a first board while it is written", () => {
     expect(farFrom(at, { c: 30, r: 12, w: 30, h: 12 })).toBe(true);
   });
 });
+
+test("the top section keeps five blocks on a 1280 by 800 screen, with the title and the note above it", () => {
+  // The board's box there: 800 px less the bar, the head and the chat field.
+  const unit = { w: 1264 / COLUMNS, h: 615 / ROWS };
+  const items = [item("numbers", "banner", 5), item("flow", "hero"), item("leaders", "tall"), item("bars", "normal"), item("pace", "wide"), item("list", "detail_full")];
+  const { slots } = arrange(items, unit, { divider: 44 / unit.h });
+  expect([...slots].filter(([, slot]: any) => slot.section === "top").map(([name]: any) => name).sort()).toEqual(["bars", "flow", "leaders", "numbers", "pace"]);
+});

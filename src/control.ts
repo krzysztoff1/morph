@@ -10,10 +10,11 @@ import { currentAudit } from "./audit";
 import { QueryError } from "./db";
 import { apply, compile, serialise, type Cell } from "./document";
 import { queryEvent } from "./engine/hub";
-import { pushTable, TABLE_NAME, writeLock, type PushFormat } from "./push";
+import { copyTables, pushTable, TABLE_NAME, writeLock, type PushFormat } from "./push";
 import { addRule, deleteRule, loadRules, withRules } from "./rules";
 import { lintBoard, probeUndated } from "./lint";
 import { checkAlert, loadAlerts, makeAlert, newFindings, readValue, saveAlerts, type Notice } from "./alerts";
+import { mapTables, mapViews, sameColumns } from "./like";
 import { cleanSql, describeViews, loadViews, prelude, putView, saveViews, VIEW_NAME, viewDocs } from "./views";
 
 import type { Runner } from "./agent";
@@ -87,7 +88,8 @@ export const createControl = (host: Host) => {
   const recipeLimits = host.recipeLimits ?? { timeoutMs: Number(process.env.MORPH_RECIPE_TIMEOUT_MS ?? 60000), maxBytes: Number(process.env.MORPH_RECIPE_MAX_BYTES ?? 16 * 1024 * 1024) };
   const encoder = new TextEncoder();
   // What an open page found when it ran a version of a board: errors and blocks that draw nothing.
-  const health = new Map<string, { version: number; problems: string[] }>();
+  // `looked` is the window it was drawn in, or null when the page could run the program but not look at it.
+  const health = new Map<string, { version: number; problems: string[]; looked: string | null }>();
   // With the source, each block also carries what the host's own check found in it (src/lint.ts): no model.
   const findingsOf = (id: string, session: Session | null, source?: any) => {
     const schema = source?.schema;
@@ -97,7 +99,7 @@ export const createControl = (host: Host) => {
     const found = health.get(id);
     const board = boardView(id, session);
     const findings = findingsOf(id, session, source);
-    return { ...board, blocks: board.blocks.map((block) => ({ ...block, lint: findings.filter((item) => item.block === block.name).map(({ level, code, text }) => ({ level, code, text })) })), tabs: clients.size, checked: found && found.version === board.version ? found.problems : null };
+    return { ...board, blocks: board.blocks.map((block) => ({ ...block, lint: findings.filter((item) => item.block === block.name).map(({ level, code, text }) => ({ level, code, text })) })), tabs: clients.size, checked: found && found.version === board.version ? found.problems : null, looked: found && found.version === board.version ? found.looked : null };
   };
   const clients = new Set<ReadableStreamDefaultController>();
   const broadcast = (event: Record<string, unknown>) => {
@@ -269,7 +271,7 @@ export const createControl = (host: Host) => {
         // What the query does with rows that have no date, measured on the data, for the data check.
         const schema = found.source.schema;
         const undated = runner?.probe && schema ? await probeUndated(sql, schema.traps ?? [], (schema.tables ?? []).map((table: any) => table.name), (text, views) => runner.probe!(text, views), loadViews(store.root, id)) : undefined;
-        found.session!.tables.set(name, { columns: result.columns, rows: result.rows, sql, title, ms: result.ms, own, ...(undated ? { undated } : {}) });
+        found.session!.tables.set(name, { columns: result.columns, rows: result.rows, sql, title, ms: result.ms, own, ...(result.truncated ? { truncated: true } : {}), ...(undated ? { undated } : {}) });
         host.saveApp(id);
         queryEvent(id, { ...event, state: "done", columns: result.columns, rows: result.rows, ms: result.ms });
       }
@@ -542,6 +544,72 @@ export const createControl = (host: Host) => {
     return json(await summary(meta));
   };
 
+  // The rules, views and lookup tables of board `from` on board `id`, which has data of its own. See src/like.ts.
+  const like = async (id: string, request: Request) => {
+    const body = await request.json().catch(() => null);
+    const from = String(body?.from ?? "");
+    if (!store.has(id)) return fail("Unknown board.", 404);
+    if (!store.has(from)) return fail(`No board ${from} to take the rules, views and lookup tables from.`, 404);
+    if (from === id) return fail("A board is already like itself.");
+    const [old, own] = [await host.openSource(from), await host.openSource(id)];
+    const origins = store.meta(from).origins ?? {};
+    const lookup = (name: string) => origins[name]?.kind === "lookup";
+    const oldTables: any[] = old.schema.tables;
+    const ownNames: string[] = own.schema.tables.map((table: any) => table.name);
+    const notes: string[] = [];
+    // 1. The lookup tables, with their rows.
+    const lookups = oldTables.filter((table) => lookup(table.name));
+    const copied = lookups.filter((table) => !ownNames.includes(table.name));
+    for (const table of lookups) if (!copied.includes(table)) notes.push(`lookup table ${table.name} was not copied: the board has a table with that name`);
+    if (copied.length) {
+      // From a copy of the old file: the server holds the file itself open for reading.
+      const temp = join(store.home, "uploads", `${crypto.randomUUID()}.duckdb`);
+      mkdirSync(join(store.home, "uploads"), { recursive: true });
+      try {
+        await writeLock(from, async () => { copyFileSync(store.data(from), temp); if (existsSync(`${store.data(from)}.wal`)) copyFileSync(`${store.data(from)}.wal`, `${temp}.wal`); });
+        await writeLock(id, async () => {
+          await host.closeSource(id);
+          try { await copyTables(store.data(id), temp, copied.map((table) => table.name)); } finally { await host.closeSource(id); }
+        });
+      } finally { for (const part of [temp, `${temp}.wal`]) rmSync(part, { force: true }); }
+      for (const table of copied) store.setOrigin(id, table.name, { kind: "lookup", from: origins[table.name].from });
+    }
+    // 2. The views, on the tables of this board that have the same columns.
+    const source = await host.openSource(id);
+    const isLookup = new Set(lookups.map((table) => table.name));
+    const mapped = mapTables(oldTables.filter((table) => !isLookup.has(table.name)), source.schema.tables.filter((table: any) => !isLookup.has(table.name)));
+    notes.push(...mapped.notes);
+    const oldViews = loadViews(store.root, from);
+    const mine = loadViews(store.root, id);
+    const { kept, notes: viewNotes } = await mapViews({ views: oldViews, before: await describeViews(old.db, oldViews), old: oldTables, carried: [...isLookup].filter((name) => source.schema.tables.some((table: any) => table.name === name)), map: mapped.map, taken: source.schema.tables.map((table: any) => table.name), own: mine, describe: (views) => describeViews(source.db, views) });
+    notes.push(...viewNotes);
+    let views = mine;
+    try { for (const view of kept) views = putView(views, view.name, view.sql); } catch (error) { return fail((error as Error).message); }
+    if (kept.length) saveViews(store.root, id, views);
+    // 3. The rules. An answer that this board already has stays.
+    const topics = new Set((await loadRules(store.root, id)).map((rule) => rule.topic).filter(Boolean));
+    const renamed = new Map([...mapped.map].filter(([before, after]) => before !== after));
+    let rules = 0;
+    for (const rule of await loadRules(store.root, from)) {
+      if (rule.topic && topics.has(rule.topic)) { notes.push(`the rule "${rule.topic}" was not copied: the board has its own answer`); continue; }
+      const text = [...renamed].reduce((words, [before, after]) => words.replace(new RegExp(`(?<![\\p{L}\\p{N}_])${before.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}_])`, "giu"), after), rule.text);
+      await addRule(store.root, id, text, rule.block, { topic: rule.topic, assumed: rule.assumed });
+      rules += 1;
+    }
+    broadcast({ type: "boards" });
+    return json({ id, from, rules, tables: Object.fromEntries(mapped.map), lookups: copied.map((table) => ({ name: table.name, rows: table.rows })), views: kept.map((view) => view.name), notes });
+  };
+
+  // Boards with a table that has the columns of one of these tables (a new file), and what a new board could take from
+  // them. Read from the saved schema notes, so no other board is opened. Nothing is copied.
+  const similar = (id: string, tables: any[]) => store.list().filter((meta) => meta.id !== id).flatMap((meta) => {
+    let known: any[] = [];
+    try { known = JSON.parse(readFileSync(join(store.dir(meta.id), "schema.json"), "utf8")).schema.tables; } catch { return []; }
+    const twin = known.find((table) => Array.isArray(table.fields) && table.fields.length > 1 && meta.origins?.[table.name]?.kind !== "lookup" && tables.some((own) => sameColumns(own, table)));
+    return twin ? [{ board: meta.id, name: meta.name, table: twin.name, views: loadViews(store.root, meta.id).length, lookups: known.filter((table) => meta.origins?.[table.name]?.kind === "lookup").length }] : [];
+    // Those with something to take come first.
+  }).sort((a, b) => Number(b.views + b.lookups > 0) - Number(a.views + a.lookups > 0)).slice(0, 3);
+
   // Rename, pin or unpin a board, or mark it opened now (the top bar lists recent boards first).
   const setMeta = async (id: string, request: Request) => {
     if (!store.has(id)) return fail("Unknown board.", 404);
@@ -600,7 +668,11 @@ export const createControl = (host: Host) => {
       const body = await request.json().catch(() => ({}));
       const id = String(body?.board ?? "");
       if (!store.has(id) || !Number.isInteger(body?.version)) return fail("Unknown board.", 404);
-      health.set(id, { version: body.version, problems: (Array.isArray(body.problems) ? body.problems : []).map((item: unknown) => String(item).slice(0, 400)).slice(0, 20) });
+      const looked = typeof body.looked === "string" ? body.looked.slice(0, 20) : null;
+      // A second tab in the background sees less: it does not replace what a visible one found.
+      const known = health.get(id);
+      if (!looked && known?.looked && known.version === body.version) return json({ ok: true });
+      health.set(id, { version: body.version, looked, problems: (Array.isArray(body.problems) ? body.problems : []).map((item: unknown) => String(item).slice(0, 500)).slice(0, 40) });
       return json({ ok: true });
     }
     // A JSON body is required, so a page on another site cannot stop the server with a plain form post.
@@ -636,11 +708,12 @@ export const createControl = (host: Host) => {
     if (viewsPath) return viewRoute(viewsPath[1], viewsPath[2] ?? "", request);
     const recipes = path.match(/^\/api\/boards\/([a-z0-9][a-z0-9-]*)\/recipes(\/.*)?$/);
     if (recipes) return recipeRoute(recipes[1], recipes[2] ?? "", request);
-    const match = path.match(/^\/api\/boards\/([a-z0-9][a-z0-9-]*)(\/patch|\/meta)?$/);
+    const match = path.match(/^\/api\/boards\/([a-z0-9][a-z0-9-]*)(\/patch|\/meta|\/like)?$/);
     if (match) {
       const [, id, part] = match;
       if (part === "/patch" && method === "POST") return write(id, request, true);
       if (part === "/meta" && method === "POST") return setMeta(id, request);
+      if (part === "/like" && method === "POST") return like(id, request);
       if (!part && method === "PUT") return write(id, request, false);
       if (!part && method === "DELETE") {
         if (!store.has(id)) return fail("Unknown board.", 404);
@@ -660,5 +733,5 @@ export const createControl = (host: Host) => {
     return null;
   };
 
-  return { route, broadcast, clients, started, scheduler, runRecipe, watched };
+  return { route, broadcast, clients, started, scheduler, runRecipe, watched, similar };
 };

@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Morph: turn any data file into a live dashboard</title>
+<meta name="description" content="Ask a question about your data, and Claude builds a live dashboard on your own computer. Point at any part, say what you want, and only that part changes.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Morph: turn any data file into a live dashboard">
+<meta property="og:description" content="Ask a question about your data, and Claude builds a live dashboard on your own computer. Point at any part, say what you want, and only that part changes.">
+<meta property="og:image" content="https://morph.krzysztof.studio/assets/social.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:url" content="https://morph.krzysztof.studio/">
+<link rel="canonical" href="https://morph.krzysztof.studio/">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#1b0c22">
+<link rel="icon" href="assets/icon.png" type="image/png">
+<link rel="preload" href="assets/fonts/hedvig-serif.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#ask">Skip to the demo</a>
+
+<header class="hero tile" id="top">
+  <canvas id="hero" aria-hidden="true"></canvas>
+  <nav class="nav" aria-label="Main">
+    <a class="brand" href="#top">Morph</a>
+    <ul><li><a href="#film">Film</a></li><li><a href="#ask">Try it</a></li><li><a href="#safety">Safety</a></li><li><a href="https://github.com/krzysztoff1/morph">GitHub</a></li></ul>
+  </nav>
+  <h1>Turn any data file into a live dashboard.</h1>
+  <div class="hero__say">
+    <p><b>Just ask a question. Claude builds the dashboard.</b> Want a change? Point at any part and say so. Only that part changes.</p>
+    <div class="hero__go"><button class="button" data-copy type="button">Copy the prompt for Claude Code</button><a class="button button--line" href="https://github.com/krzysztoff1/morph"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 .2a8 8 0 0 0-2.530 15.590c.4.070.550-.170.550-.380l-.010-1.490c-2.230.480-2.700-1.070-2.700-1.070-.360-.920-.890-1.170-.890-1.170-.730-.500.050-.490.050-.490.810.060 1.230.830 1.230.830.720 1.230 1.880.870 2.340.670.070-.520.280-.880.510-1.080-1.780-.200-3.640-.890-3.640-3.950 0-.870.310-1.590.820-2.150-.080-.200-.360-1.020.080-2.120 0 0 .670-.210 2.200.820a7.600 7.600 0 0 1 4 0c1.530-1.040 2.200-.820 2.200-.820.440 1.100.160 1.920.080 2.120.510.560.820 1.270.820 2.150 0 3.070-1.870 3.750-3.650 3.950.290.250.540.730.540 1.480l-.010 2.190c0 .210.150.460.550.380A8 8 0 0 0 8 .2z"/></svg>View on GitHub</a></div>
+  </div>
+  <div class="feed"><button id="feed" type="button">Feed the chameleon</button><output id="score"></output></div>
+</header>
+
+<main>
+<section class="film tile" id="film" aria-labelledby="film-h">
+  <div class="film__text">
+    <h2 id="film-h">Watch it work, in 39 seconds</h2>
+    <p>Three questions about 32,036 meteorites. The first one builds the dashboard. The next two each change one block.</p>
+    <p>The waits for the model are sped up, and the speed is on the screen.</p>
+  </div>
+  <div class="film__screen">
+    <video id="video" poster="assets/film.jpg" preload="none" playsinline width="1600" height="900"><source src="assets/film.mp4" type="video/mp4"></video>
+    <button id="play" type="button" aria-label="Play the film"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.200v13.600L19 12z" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button>
+  </div>
+</section>
+
+<section class="ask tile" id="ask" aria-labelledby="ask-h">
+  <div class="ask__head">
+    <h2 id="ask-h">Say what you want to see</h2>
+    <p id="answer" role="status"><b>This chameleon is 1,096 meteorites.</b> Every dot is one that people saw fall. Ask for something more useful.</p>
+  </div>
+  <div class="ask__stage"><canvas id="dots" role="img" aria-label="1,096 dots in the shape of a chameleon"></canvas><div class="tip" id="tip" hidden></div></div>
+  <div class="ask__bar">
+    <form class="composer" id="composer" autocomplete="off"><span class="slash" aria-hidden="true">/</span><input id="typed" maxlength="40" enterkeyhint="go" placeholder="Ask, or type any word" aria-label="Ask about the meteorites, or type any word"><button type="submit" aria-label="Show it"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4.500M5 9.200 10 4.200l5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button></form>
+    <div class="chips" id="chips" role="group" aria-label="Questions to ask">
+      <button type="button" data-scene="map">Where did they fall?</button>
+      <button type="button" data-scene="decades">Count them by decade</button>
+      <button type="button" data-scene="kinds">What are they made of?</button>
+      <button type="button" data-scene="mass">Which was the heaviest?</button>
+    </div>
+  </div>
+</section>
+
+<section class="parts" id="parts" aria-labelledby="parts-h">
+  <div class="parts__head">
+    <h2 id="parts-h">One part changes. The rest keeps going.</h2>
+    <p>A dashboard in Morph is made of blocks. Pick a block below and change it. The map keeps playing through the years while you do.</p>
+  </div>
+  <article class="block tile" data-block="replay"></article>
+  <article class="block tile" data-block="count"></article>
+  <article class="block tile" data-block="rock"></article>
+  <article class="block tile" data-block="share"></article>
+</section>
+
+<section class="things" aria-label="What else it does">
+  <article class="thing tile t-paper"><canvas data-thing="drums" aria-hidden="true"></canvas><h3>Bring any file with data</h3><p>CSV, JSON, Parquet, SQLite and DuckDB open at once. For an Excel report, a log or anything else, Claude writes a reader that turns it into tables.</p></article>
+  <article class="thing tile t-green"><canvas data-thing="glass" aria-hidden="true"></canvas><h3>Fresh rows, no model call</h3><p>Save the command that fetched the rows and approve it once. While Morph runs, the table refreshes on a timer.</p></article>
+  <article class="thing tile t-ink"><canvas data-thing="bell" aria-hidden="true"></canvas><h3>Know when a number moves</h3><p>Set a limit. While Morph runs and new rows push the number across it, you get a notice on your desktop.</p></article>
+  <article class="thing tile t-lilac"><canvas data-thing="letter" aria-hidden="true"></canvas><h3>Send it as one file</h3><p>Export makes one HTML file that works offline. It holds the rows behind every query, so check them before you send it.</p></article>
+</section>
+
+<section class="safety tile" id="safety" aria-labelledby="safety-h">
+  <div class="safety__head"><canvas data-thing="house" aria-hidden="true"></canvas><h2 id="safety-h">Your data lives at home</h2></div>
+  <dl>
+    <div><dt>What stays</dt><dd>Your data, in a file on your disk. The server answers only your own computer. There is no account and no telemetry.</dd></div>
+    <div><dt>What goes to Anthropic</dt><dd>Your request, the dashboard’s program, column names, example values, the query results that Claude reads, and a sample of any file that Morph cannot open by itself. They go through your own Claude Code login.</dd></div>
+    <div><dt>What waits for you</dt><dd>Any command on a timer. It runs only after you approve it. Dashboards run in a sandbox with no network, and their SQL can only read. Your own Claude Code session keeps the rights you give it: Morph does not limit it.</dd></div>
+  </dl>
+  <a href="https://github.com/krzysztoff1/morph/blob/main/docs/safety.md">Read the full list, with the known limits</a>
+</section>
+
+<section class="start tile" id="start" aria-labelledby="start-h">
+  <canvas id="end" aria-hidden="true"></canvas>
+  <div class="start__text">
+    <h2 id="start-h">Your turn</h2>
+    <p>Say this in Claude Code, with the name of your own file:</p>
+    <blockquote>Create a dashboard from sales.csv using morph <span>(bunx @krzysztoff1/morph)</span></blockquote>
+    <button class="button" data-copy type="button">Copy the prompt for Claude Code</button>
+    <p class="start__small">You need <a href="https://bun.sh">Bun</a> 1.2 or newer and <a href="https://claude.com/claude-code">Claude Code</a>. The first dashboard takes about one to two minutes. No data ready? <code>bunx @krzysztoff1/morph demo --no-ai</code> opens a sample.</p>
+  </div>
+</section>
+</main>
+
+<footer>
+  <p>Morph is open source, under the MIT licence. Tested on macOS with Apple silicon. Linux should work but is untested. Windows is not supported.</p>
+  <p>Meteorites: The Meteoritical Society, by way of <a href="https://catalog.data.gov/dataset/meteorite-landings">NASA’s open data</a>, up to 2013. They do not endorse Morph.</p>
+</footer>
+<script src="assets/art.js"></script>
+<script src="assets/falls.js"></script>
+<script src="main.js"></script>
+</body>
+</html>

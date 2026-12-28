@@ -1,5 +1,5 @@
 // "/" on a block and the morph (web/slash.js, web/swarm.js): the parts that need no browser. The browser part, "/" on
-// each kind of block, is not part of this repository.
+// each kind of block, is video/one/check-slash.mjs.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 // @ts-expect-error: a plain browser module with no types.
 import { isTyping, pointedBlock } from "../web/slash.js";

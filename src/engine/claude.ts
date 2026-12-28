@@ -114,7 +114,7 @@ const run = async ({ args, input, cwd, board, signal, onEvent }: Run): Promise<R
 };
 
 const runChild = async (bin: string, { args, input, cwd, signal, onEvent }: Run, env: Record<string, string>): Promise<Ran> => {
-  const child = Bun.spawn([bin, ...args], { cwd, env, stdin: "pipe", stdout: "pipe", stderr: "pipe", detached: true } as any);
+  const child = Bun.spawn([bin, ...args], { cwd, env, stdin: "pipe", stdout: "pipe", stderr: "pipe", detached: true });
   running.add(child.pid);
   child.stdin.write(input);
   child.stdin.end();

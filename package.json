@@ -1,7 +1,7 @@
 {
   "name": "@krzysztoff1/morph",
-  "version": "0.1.0",
-  "description": "Claude builds the dashboard, Morph keeps it right: live local boards that run again and check their numbers when the data changes.",
+  "version": "0.2.0",
+  "description": "Ask a question about your data. Get a live dashboard, on your own computer. Point at any part to change it.",
   "license": "MIT",
   "author": "Krzysztof",
   "homepage": "https://github.com/krzysztoff1/morph#readme",
@@ -27,10 +27,14 @@
     "sample/meteorites-demo.morph",
     "web/app.js",
     "web/board.js",
+    "web/chameleon.js",
+    "web/chameleon-art.js",
     "web/charts.js",
     "web/dates.js",
+    "web/drawn.js",
     "web/export.js",
     "web/format.js",
+    "web/formats.js",
     "web/globe.js",
     "web/health.js",
     "web/lint.js",
@@ -62,6 +66,8 @@
     "dev": "bun --watch src/server.ts",
     "start": "bun src/server.ts",
     "test": "bun test",
+    "check": "tsc",
+    "test:page": "bun test ./e2e/page.e2e.ts",
     "data": "bun scripts/fetch-f1.ts && bun scripts/build-f1.ts",
     "sample:meteorites": "bun scripts/build-meteorites.ts",
     "sample:saas": "bun scripts/build-saas.ts"
@@ -70,13 +76,17 @@
     "@duckdb/node-api": "^2.0.1-r.1",
     "@fontsource-variable/geist": "^5.3.1",
     "@fontsource-variable/geist-mono": "^5.3.1",
+    "@fontsource/hedvig-letters-serif": "^6.0.0",
     "echarts": "^6.1.0",
+    "quickjs-emscripten": "^0.32.0",
     "vue": "^3.5.48"
   },
   "devDependencies": {
     "@types/bun": "^1.5.0",
     "d3-geo": "^3.1.2",
+    "playwright": "^1.66.1",
     "topojson-client": "^3.1.0",
+    "typescript": "5.9",
     "world-atlas": "^2.0.2"
   }
 }

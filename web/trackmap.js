@@ -4,10 +4,11 @@ import { h, defineComponent, onMounted, onBeforeUnmount, ref, computed, watch } 
 import { deref } from "/assets/store.js";
 import { cssColor, PALETTE } from "/assets/charts.js";
 import { fitCanvas } from "/assets/replay.js";
-import { resolveFormat, time as formatTime } from "/assets/format.js";
+import { time as formatTime } from "/assets/format.js";
+import { resolveFormat } from "/assets/formats.js";
 import { theme, colors } from "/assets/theme.js";
 
-const MONO = "-apple-system, BlinkMacSystemFont, system-ui, Geist, sans-serif";
+const MONO = "Geist, -apple-system, BlinkMacSystemFont, system-ui, sans-serif";
 const ramp = (share) => {
   const RAMP = colors().ramp;
   const scaled = Math.min(Math.max(share, 0), 1) * (RAMP.length - 1);

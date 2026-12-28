@@ -3,7 +3,8 @@
 import { h, defineComponent, ref, computed, watch, onMounted, onBeforeUnmount } from "/vendor/vue.js";
 import { markdown, inline } from "/assets/markdown.js";
 import { Chart, Sparkline, cssColor } from "/assets/charts.js";
-import { signed, resolveFormat } from "/assets/format.js";
+import { signed } from "/assets/format.js";
+import { resolveFormat } from "/assets/formats.js";
 import { deref } from "/assets/store.js";
 import { RaceReplay } from "/assets/replay.js";
 import { TrackMap } from "/assets/trackmap.js";
@@ -15,7 +16,7 @@ const ICONS = {
   chevron: "M4 6l4 4 4-4",
   left: "M10 3.5 5.5 8l4.5 4.5",
   right: "M6 3.5 10.5 8 6 12.5",
-  info: "M8 7.2v4M8 4.9v.2",
+  info: "M8 14.2A6.2 6.2 0 1 0 8 1.8a6.2 6.2 0 0 0 0 12.4ZM8 7.4v3.4M8 5v.1",
   warning: "M8 5.5v3.4M8 11v.2",
   arrow: "M3 8h10M9 4l4 4-4 4",
   plus: "M8 3v10M3 8h10",
@@ -24,6 +25,10 @@ const ICONS = {
   expand: "M9.5 2.5h4v4M13.5 2.5 9.2 6.8M6.5 13.5h-4v-4M2.5 13.5l4.3-4.3",
   collapse: "M13.5 2.5 9.2 6.8M9.2 3.6v3.2h3.2M2.5 13.5l4.3-4.3M6.8 12.4V9.2H3.6",
   check: "M3 8.5l3.2 3.2L13 4.8",
+  undo: "M5.8 3 2.8 6l3 3M2.8 6h6.4a3.7 3.7 0 0 1 0 7.4H6",
+  redo: "M10.2 3l3 3-3 3M13.2 6H6.8a3.7 3.7 0 0 0 0 7.4H10",
+  search: "M7 11.6a4.6 4.6 0 1 0 0-9.2 4.6 4.6 0 0 0 0 9.2ZM10.4 10.4l3.2 3.2",
+  trash: "M2.8 4.4h10.4M6.2 4.2V2.8h3.6v1.4M4.2 4.6l.6 8.6h6.4l.6-8.6M6.8 7v3.8M9.2 7v3.8",
   pencil: "M10.6 2.6l2.8 2.8-7.8 7.8-3.3.5.5-3.3 7.8-7.8ZM9 4.2 11.8 7",
   code: "M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5",
   sun: "M8 5.2a2.8 2.8 0 1 0 0 5.6 2.8 2.8 0 0 0 0-5.6ZM8 1.5v1.3M8 13.2v1.3M1.5 8h1.3M13.2 8h1.3M3.4 3.4l.9.9M11.7 11.7l.9.9M3.4 12.6l.9-.9M11.7 4.3l.9-.9",
@@ -48,7 +53,6 @@ const ICONS = {
   target: "M8 1.8a6.2 6.2 0 1 0 0 12.4A6.2 6.2 0 0 0 8 1.8ZM8 5a3 3 0 1 0 0 6 3 3 0 0 0 0-6ZM8 7.9v.2",
   list: "M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.2M2.5 8h.2M2.5 12h.2",
   save: "M3 2.5h8l2.5 2.5v8a.5.5 0 0 1-.5.5H3a.5.5 0 0 1-.5-.5V3a.5.5 0 0 1 .5-.5ZM5 2.5v3h5v-3M5 13.5V9.5h6v4",
-  saveOff: "M3 2.5h8l2.5 2.5v8a.5.5 0 0 1-.5.5H3a.5.5 0 0 1-.5-.5V3a.5.5 0 0 1 .5-.5ZM1.5 1.5l13 13",
   grip: "M6 4h.2M6 8h.2M6 12h.2M10 4h.2M10 8h.2M10 12h.2",
   grid: "M2.5 2.5h4.5v4.5h-4.5zM9 2.5h4.5v4.5H9zM2.5 9h4.5v4.5h-4.5zM9 9h4.5v4.5H9z",
   pin: "M6 2.5h4l-.6 4 2.1 2.2H4.5L6.6 6.5 6 2.5ZM8 8.7v4.8",
@@ -344,8 +348,9 @@ const Leaderboard = (node, ctx, key) => {
   const labelKey = p.label || Object.keys(rows[0] || {}).find((name) => typeof rows[0][name] === "string");
   const valueKey = p.value || Object.keys(rows[0] || {}).find((name) => typeof rows[0][name] === "number");
   const selectKey = p.selectKey || labelKey;
-  const format = resolveFormat(p.format);
   const shown = rows.slice(0, Math.min(Math.max(Number(p.limit) || 10, 1), 50));
+  const format = resolveFormat(p.format, false, shown.map((row) => row[valueKey]));
+  const subFormat = resolveFormat(p.subFormat, false, p.sub ? shown.map((row) => row[p.sub]) : null);
   const top = Math.max(...shown.map((row) => Math.abs(Number(row[valueKey]) || 0)), 1e-9);
   const selectable = Boolean(p.onSelect);
   return h("ol", { key, class: ["ui-leader", p.spark && "ui-leader--spark"] }, shown.map((row, index) => {
@@ -354,7 +359,7 @@ const Leaderboard = (node, ctx, key) => {
     return h("li", { key: String(id ?? index), class: ["ui-leader__row", selectable && "is-selectable", picked && "is-selected", p.selected !== undefined && p.selected !== null && !picked && "is-dim"], onClick: selectable ? () => fire(ctx, p.onSelect, picked ? null : id) : undefined }, [
       h("span", { class: "ui-leader__bar", style: { width: `${(Math.abs(Number(row[valueKey]) || 0) / top) * 100}%`, background: p.color && typeof row[p.color] === "string" ? cssColor(row[p.color], null) : null } }),
       h("span", { class: "ui-leader__rank" }, index + 1),
-      h("span", { class: "ui-leader__text" }, [h("span", { class: "ui-leader__label" }, scalar(row[labelKey])), p.sub && row[p.sub] !== undefined && row[p.sub] !== null ? h("span", { class: "ui-leader__sub" }, typeof row[p.sub] === "number" ? resolveFormat(p.subFormat)(row[p.sub]) : scalar(row[p.sub])) : null]),
+      h("span", { class: "ui-leader__text" }, [h("span", { class: "ui-leader__label" }, scalar(row[labelKey])), p.sub && row[p.sub] !== undefined && row[p.sub] !== null ? h("span", { class: "ui-leader__sub" }, typeof row[p.sub] === "number" ? subFormat(row[p.sub]) : scalar(row[p.sub])) : null]),
       p.spark ? h("span", { class: "ui-leader__spark" }, Sparkline(deref(row[p.spark]))) : null,
       h("span", { class: "ui-leader__value" }, format(row[valueKey])),
     ]);
@@ -365,7 +370,7 @@ const Leaderboard = (node, ctx, key) => {
 const Feed = (node, ctx, key) => {
   const p = node.p;
   const rows = (Array.isArray(deref(p.data)) ? deref(p.data) : []).filter((row) => row && typeof row === "object").slice(0, Math.min(Math.max(Number(p.limit) || 8, 1), 40));
-  const format = resolveFormat(p.format);
+  const format = resolveFormat(p.format, false, p.value ? rows.map((row) => row[p.value]) : null);
   return h("ul", { key, class: "ui-feed" }, rows.map((row, index) => h("li", { key: index, class: "ui-feed__row" }, [
     h("span", { class: "ui-feed__dot", style: p.color && typeof row[p.color] === "string" ? { background: cssColor(row[p.color], null) } : null }),
     h("span", { class: "ui-feed__text" }, [h("span", { class: "ui-feed__title" }, scalar(row[p.title])), p.meta ? h("span", { class: "ui-feed__meta" }, scalar(row[p.meta])) : null]),

@@ -1,39 +1,42 @@
 // Theme: one reactive mode and the colours that canvas and chart code cannot read from CSS.
-// Chrome is neutral. Colour on screen comes from the data (teams, compounds, value ramps).
+// Paper, lilac and night, as on the website. In charts, colour comes from the data (teams, compounds, value ramps).
 import { reactive } from "/vendor/vue.js";
 
 const LIGHT = {
-  ink: "#1D1D1F", ink2: "#6E6E73", ink3: "#A1A1A6", faint: "#D2D2D7",
-  surface: "#FFFFFF", inset: "#F5F5F7", line: "rgba(17,20,28,0.07)", lineStrong: "rgba(17,20,28,0.14)", grid: "rgba(17,20,28,0.06)",
-  tooltipBg: "rgba(255,255,255,0.97)", tooltipLine: "rgba(17,20,28,0.1)", tooltipShadow: "0 8px 28px rgba(17,20,28,.12),0 0 0 1px rgba(17,20,28,.04)",
-  accent: "#0071E3", positive: "#1A8F4C", negative: "#D70015", warning: "#B25000",
-  palette: ["#0071E3", "#E8672C", "#12A078", "#8457E0", "#DB3F78", "#0D9BAE", "#C7930A", "#69748A", "#A8501A", "#4A4FD8"],
-  seq: ["#E6EEFF", "#BDD2FF", "#8DB1FB", "#5589F2", "#2462DB", "#123C99"],
-  coldWarm: ["#1F4FB5", "#5B8DEE", "#B9D0FA", "#F3F3F5", "#F9C3B0", "#EE7A55", "#C7381C"],
-  div: ["#12A078", "#7BCDB2", "#DCEFE8", "#F4F5F7", "#F7DADF", "#EC8C9C", "#D8344F"],
-  ramp: [[47, 107, 235], [13, 155, 174], [18, 160, 120], [224, 160, 20], [216, 52, 79]],
-  globeBody: ["#FFFFFF", "#ECEEF2"], globeRim: "rgba(17,20,28,0.12)", globeHalo: "rgba(17,20,28,0.05)", land: "#8E95A3", point: "#1F2125",
-  track: ["rgba(17,20,28,0.05)", "rgba(17,20,28,0.1)"], cutout: "#FFFFFF",
+  ink: "#26112F", ink2: "#574663", ink3: "#6F5F7A", faint: "#D5CADF",
+  surface: "#FDFBFF", inset: "#F2ECFC", line: "rgba(38,17,47,0.08)", lineStrong: "rgba(38,17,47,0.16)", grid: "rgba(38,17,47,0.08)",
+  tooltipBg: "rgba(38,17,47,0.97)", tooltipInk: "#FDFBFF", tooltipInk2: "#CBBBD6", tooltipLine: "rgba(38,17,47,0)", tooltipShadow: "0 8px 28px rgba(38,17,47,.22)",
+  accent: "#0A7A47", positive: "#0A7A47", negative: "#C4242B", warning: "#A34B00",
+  // Ten hues in one order for both modes. Neighbours stay apart for colour-blind readers (checked, not guessed).
+  palette: ["#6D45DB", "#F2641A", "#C2337E", "#1B86C8", "#0E9F5E", "#B45CD6", "#B07C00", "#00929A", "#A5421F", "#3B49B8"],
+  seq: ["#EFE8FF", "#D6C7FF", "#B59CFB", "#8F6CF0", "#6D45DB", "#432199"],
+  coldWarm: ["#2C5FB8", "#6C9CE0", "#C0D5F5", "#F3F0F6", "#FBCDB2", "#F2843F", "#BF4708"],
+  div: ["#0E9F5E", "#7CCBA4", "#DBEFE5", "#F3F0F6", "#F8DAE6", "#E38BB4", "#C2337E"],
+  ramp: [[59, 73, 184], [27, 134, 200], [14, 159, 94], [214, 160, 20], [226, 74, 40]],
+  globeBody: ["#FFFFFF", "#F0E9FF"], globeRim: "rgba(38,17,47,0.18)", globeHalo: "rgba(255,255,255,0.5)", land: "#A48BE6", point: "#26112F",
+  track: ["rgba(38,17,47,0.06)", "rgba(38,17,47,0.13)"], cutout: "#FDFBFF",
 };
 const DARK = {
-  ink: "#F5F5F7", ink2: "#A1A1A6", ink3: "#6E6E73", faint: "#48484A",
-  surface: "#1C1C1E", inset: "#2C2C2E", line: "rgba(255,255,255,0.07)", lineStrong: "rgba(255,255,255,0.14)", grid: "rgba(255,255,255,0.06)",
-  tooltipBg: "rgba(22,24,27,0.97)", tooltipLine: "rgba(255,255,255,0.12)", tooltipShadow: "0 8px 28px rgba(0,0,0,.4)",
-  accent: "#2997FF", positive: "#30D158", negative: "#FF453A", warning: "#FF9F0A",
-  palette: ["#2997FF", "#FF955C", "#3FCB98", "#A98BFF", "#FF6F9F", "#3CC8D6", "#F2C744", "#94A0B4", "#E69A4C", "#8B8FFF"],
-  seq: ["#22252B", "#263556", "#2F4C8C", "#3F6CCB", "#5B9BFF", "#B4D0FF"],
-  coldWarm: ["#6FA0FF", "#3F6CCB", "#2A3F6E", "#2C2C2E", "#6B3A2C", "#C8603F", "#FF8A66"],
-  div: ["#3FCB98", "#2C7F65", "#23413A", "#24272C", "#4A2A33", "#A8445A", "#FF6B81"],
-  ramp: [[91, 135, 255], [60, 200, 214], [63, 203, 152], [242, 199, 68], [255, 107, 129]],
-  globeBody: ["#2A2D33", "#17191C"], globeRim: "rgba(255,255,255,0.12)", globeHalo: "rgba(255,255,255,0.05)", land: "#8B93A1", point: "#F1F2F4",
-  track: ["rgba(255,255,255,0.05)", "rgba(255,255,255,0.11)"], cutout: "#1C1C1E",
+  ink: "#F7F4FF", ink2: "#C7B8D2", ink3: "#A493B1", faint: "#573D66",
+  surface: "#26132F", inset: "#351D41", line: "rgba(247,244,255,0.08)", lineStrong: "rgba(247,244,255,0.17)", grid: "rgba(247,244,255,0.08)",
+  tooltipBg: "rgba(253,251,255,0.98)", tooltipInk: "#26112F", tooltipInk2: "#6B5A76", tooltipLine: "rgba(247,244,255,0)", tooltipShadow: "0 8px 28px rgba(0,0,0,.45)",
+  accent: "#3DDC94", positive: "#3DDC94", negative: "#FF7A78", warning: "#FFB347",
+  palette: ["#9A7BFF", "#F0712C", "#E0589C", "#3A93D6", "#1FA968", "#C06BE6", "#BD9418", "#17A2A6", "#C9483A", "#5F6CF0"],
+  seq: ["#35214A", "#4B2F78", "#6644B0", "#8562E6", "#A98FFF", "#D6C7FF"],
+  coldWarm: ["#7DB0F5", "#4678C2", "#2F4673", "#3A2546", "#6E3A26", "#C9602A", "#FF9457"],
+  div: ["#3DDC94", "#2B8A5F", "#25493F", "#3A2546", "#562A48", "#A54478", "#FF7DB6"],
+  ramp: [[110, 122, 245], [70, 160, 225], [61, 200, 140], [235, 190, 70], [255, 120, 80]],
+  globeBody: ["#3B2149", "#1D0D25"], globeRim: "rgba(247,244,255,0.2)", globeHalo: "rgba(154,123,255,0.1)", land: "#8B6FA0", point: "#F7F4FF",
+  track: ["rgba(247,244,255,0.06)", "rgba(247,244,255,0.13)"], cutout: "#26132F",
 };
 
 const stored = (() => { try { return localStorage.getItem("morph-theme"); } catch { return null; } })();
 export const theme = reactive({ mode: stored === "dark" ? "dark" : "light" });
+// A tooltip is dark on the light theme and light on the dark one, so a series wears its colour of the other theme there.
+export const flip = (color) => { const [own, other] = theme.mode === "dark" ? [DARK, LIGHT] : [LIGHT, DARK]; const at = own.palette.indexOf(color); return at < 0 ? color : other.palette[at]; };
 export const colors = () => (theme.mode === "dark" ? DARK : LIGHT);
 // The browser's own bar on a phone takes the colour of the page's ground.
-const paintBar = () => { const meta = document.querySelector('meta[name="theme-color"]'); if (meta) meta.content = theme.mode === "dark" ? "#000000" : "#f5f5f7"; };
+const paintBar = () => { const meta = document.querySelector('meta[name="theme-color"]'); if (meta) meta.content = theme.mode === "dark" ? "#170A1D" : "#E9E2FA"; };
 export const setTheme = (mode) => {
   theme.mode = mode === "dark" ? "dark" : "light";
   document.documentElement.dataset.theme = theme.mode;

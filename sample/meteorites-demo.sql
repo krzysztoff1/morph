@@ -21,14 +21,14 @@ SELECT region, count(*) AS meteorites FROM places GROUP BY region ORDER BY meteo
 
 -- name: globe | One point per 2-degree cell, named after its heaviest meteorite
 SELECT arg_max(name, coalesce(mass_kg, 0)) AS name, round(avg(latitude), 2) AS latitude, round(avg(longitude), 2) AS longitude, region,
-  CASE region WHEN 'Antarctica' THEN '#4C9BE8' WHEN 'Sahara and Arabia' THEN '#E4572E' ELSE '#8E7CC3' END AS colour, count(*) AS meteorites
+  CASE region WHEN 'Antarctica' THEN '#6D45DB' WHEN 'Sahara and Arabia' THEN '#F2641A' ELSE '#0E9F5E' END AS colour, count(*) AS meteorites
 FROM places
 WHERE latitude <> 0
 GROUP BY region, floor(latitude / 2), floor(longitude / 2)
 ORDER BY meteorites DESC, name
 
 -- name: decades | Meteorites per decade and region since 1900
-SELECT (year // 10 * 10) || 's' AS decade, region, CASE region WHEN 'Antarctica' THEN '#4C9BE8' WHEN 'Sahara and Arabia' THEN '#E4572E' ELSE '#8E7CC3' END AS colour, count(*) AS meteorites
+SELECT (year // 10 * 10) || 's' AS decade, region, CASE region WHEN 'Antarctica' THEN '#6D45DB' WHEN 'Sahara and Arabia' THEN '#F2641A' ELSE '#0E9F5E' END AS colour, count(*) AS meteorites
 FROM places
 WHERE year >= 1900
 GROUP BY ALL

@@ -19,10 +19,25 @@ const PREFIX = new Set(["$", "£", "€", "¥", "₹", "₩", "₺", "₪", "₫
 const symbolOf = (currency) => {
   try { return new Intl.NumberFormat("en", { style: "currency", currency, currencyDisplay: "narrowSymbol" }).formatToParts(0).find((part) => part.type === "currency")?.value || currency; } catch { return null; }
 };
-export const money = (value, currency) => {
+// The decimals of amounts that are read together (one chart, one column, one list): the same for all of them. None when
+// the largest is 1,000 or more, or when all are whole; two otherwise, and when a small amount would read as 0.
+export const moneyDigits = (values) => {
+  let largest = 0;
+  let whole = true;
+  let lost = false;
+  for (const value of values) {
+    const size = value === null || value === undefined || value === "" ? NaN : Math.abs(Number(value));
+    if (!Number.isFinite(size)) continue;
+    largest = Math.max(largest, size);
+    whole &&= Number.isInteger(size);
+    lost ||= size > 0 && size < 0.5;
+  }
+  return whole || (largest >= 1000 && !lost) ? 0 : 2;
+};
+export const money = (value, currency, decimals) => {
   const number = Number(value);
   if (value === null || value === undefined || value === "" || !Number.isFinite(number)) return "–";
-  const digits = Math.abs(number) >= 1000 || Number.isInteger(number) ? 0 : 2;
+  const digits = decimals ?? moneyDigits([number]);
   const amount = new Intl.NumberFormat("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(Math.abs(number));
   const symbol = typeof currency === "string" && /^[A-Za-z]{3}$/.test(currency) ? symbolOf(currency.toUpperCase()) : null;
   const sign = number < 0 ? "−" : "";
@@ -45,15 +60,17 @@ export const gap = (seconds, places = 3) => (Number.isFinite(Number(seconds)) &&
 
 const delta = (value, digits) => (Number.isFinite(Number(value)) && value !== null ? `${Number(value) > 0 ? "+" : Number(value) < 0 ? "−" : ""}${num(Math.abs(Number(value)), digits)}` : "–");
 const FORMATS = { num, compact, pct, signed, delta, money, time, gap };
-const compactNumber = (value) => value;
+export const FORMAT_NAMES = Object.keys(FORMATS);
 const AXIS = { time: (value) => time(value, Number.isInteger(value) ? 0 : 1), gap: (value) => gap(value, 0), money: (value) => (Math.abs(value) >= 10000 ? `$${compact(value)}` : money(value)), num: (value) => (Math.abs(value) >= 100000 ? compact(value) : num(value)) };
 
 // A chart format arrives as a name ("time"), a named helper ({ __fmt }) or an opaque sandbox function ({ __fn }).
-export const resolveFormat = (format, axis = false) => {
+// `values` are the numbers that the chart or the list shows: they decide the decimals of money once.
+export const resolveFormat = (format, axis = false, values = null) => {
   const name = typeof format === "string" ? format : format?.__fmt;
   if (name === "money") {
     const currency = format?.currency ?? null;
-    return axis ? (value) => (Math.abs(value) >= 10000 ? money(compactNumber(value), null).replace(/^(−?)(.*)$/, (_, sign, rest) => money(1, currency).replace("1", `${sign}${compact(value).replace("-", "")}`)) : money(value, currency)) : (value) => money(value, currency);
+    const digits = values ? moneyDigits(values) : undefined;
+    return axis ? (value) => (Math.abs(value) >= 10000 ? money(value, null).replace(/^(−?)(.*)$/, (_, sign, rest) => money(1, currency).replace("1", `${sign}${compact(value).replace("-", "")}`)) : money(value, currency)) : (value) => money(value, currency, digits);
   }
   // An axis gives each tick's place after its value; a format would read that as the number of decimals.
   if (axis) { const write = AXIS[name] || FORMATS[name] || AXIS.num; return (value) => write(value); }

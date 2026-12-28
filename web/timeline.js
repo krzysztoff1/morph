@@ -2,13 +2,13 @@
 import { h } from "/vendor/vue.js";
 import { deref } from "/assets/store.js";
 import { cssColor, PALETTE } from "/assets/charts.js";
-import { resolveFormat } from "/assets/format.js";
+import { resolveFormat } from "/assets/formats.js";
 
 export const Timeline = (node, ctx, key) => {
   const p = node.p;
   const rows = (Array.isArray(deref(p.data)) ? deref(p.data) : []).filter((row) => row && Number.isFinite(Number(row[p.from])) && Number.isFinite(Number(row[p.to])));
   const laneKey = p.row || Object.keys(rows[0] || {}).find((name) => typeof rows[0][name] === "string");
-  const format = resolveFormat(p.format);
+  const format = resolveFormat(p.format, false, rows.flatMap((row) => [Number(row[p.from]), Number(row[p.to])]));
   const min = Math.min(...rows.map((row) => Number(row[p.from])));
   const max = Math.max(...rows.map((row) => Number(row[p.to])));
   const span = Math.max(max - min, 1e-9);

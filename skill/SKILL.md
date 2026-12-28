@@ -15,20 +15,27 @@ local Morph server and starts one if none answers. If `morph` is not on PATH, ru
 1. For sample data, `morph demo saas --data` (a software company) or `morph demo meteorites --data` (32,036 meteorites)
    makes a board with the data and no program (it prints the board id); go on from step 2 with that board. `morph boards` lists the boards, their tables and programs. Change only a board the person names or
    clearly means; for a new dashboard make a new board: `morph board new "<name>" --from <file>` (a data
-   file), `--from <board>` (a second board on a copy of that board's data), or no `--from` (empty). Use
-   the board id that `board new` prints in every later command. Add a file to a board: `morph data add <board> <file>`.
+   file), the same with `--like <board>` (this month's file on what last month's board learned: its rules, views and
+   editable lookup tables, without its data), `--from <board>` (a second board on a copy of that board's data), or no `--from` (empty). Use
+   the board id that `board new` prints in every later command. When `board new` says that another board has a table with the
+   same columns, ask the person if this board should take what that one learned (`morph board like <new> <other>`), or if
+   the rows belong on the old board. Read the lines it prints about views that did not fit. Add a file to a board:
+   `morph data add <board> <file>`. The next file of the same export: `morph data add <board> <file> <table> --append` adds
+   only the rows that the table does not have yet; tell the person what its `check:` line says.
    Postgres: give the URL in place of the file (`morph data add <board> "$DATABASE_URL" orders` copies one table; with no
    table, all of them). This is one copy, not a live connection; a recipe with `psql --csv` keeps it fresh. Rows you made
    yourself or fetched from an API or a connector: `morph data push <board> <table> <rows.json|rows.csv>`.
 2. Read `morph schema <board>` in full before any SQL. Lines marked ⚠ are facts the host measured in the
    data (numbers kept as text, both signs, partial months, test rows, several currencies…) and must shape
    your SQL; the person's saved rules are there too and always apply.
-3. Before you write the first program in a session, read `reference.md` next to this file: the program
-   language, every component, the layout rules and examples. Follow it as written.
+3. Before you write the first program in a session, read `reference.md` next to this file in full: how to measure,
+   ask, build the blocks, lay them out and patch. Then read `components.md`: the format of a cell, the helpers, every
+   component with its props, and an example. For a later change of a component you have not used yet, look it up in
+   `components.md` again. Follow both as written.
 4. Look around with plain `morph query <board> "<sql>"`: without `--name` nothing is saved. Never give
    a look-around query a name. Save only the results a block reads, one per result, SQL on stdin:
    `morph query <board> --name standings --title "Driver standings" <<'SQL'` … `SQL`.
-   The program reads it as `data.standings`. Use `--own` only for a block with its own dates.
+   It prints the first 5 rows and the count (`--limit <n>` for more). The program reads it as `data.standings`. Use `--own` only for a block with its own dates.
    Keep query output in the terminal: run several queries as parallel tool calls, never with `&`, and
    never redirect the output to files.
    When several saved queries need the same SQL (clean names, a category per merchant, a period per
@@ -53,11 +60,12 @@ local Morph server and starts one if none answers. If `morph` is not on PATH, ru
    the cells that change (and `compose` when blocks come or go). For a small change in a long cell, use
    `@edit <cell>` with SEARCH/REPLACE blocks (see the reference) in place of cutting the whole cell out.
    Never rewrite a whole board to change one block.
-7. Read what `write` and `patch` print. When an open page reports problems (an error, a block that draws
-   nothing, a chart that draws a mark twice), and for every `FIX` line of the data check, fix those cells
-   with a patch before you go on. A `check` line needs a look: fix it, or say the choice in the block's
-   subtitle. "No open page shows board" means nothing ran
-   the blocks yet: run `morph open <board>` and patch again if needed.
+7. Read what `write` and `patch` print. An open page runs the board, looks at how it is drawn, and reports per block:
+   an error, a block that draws nothing, a bar with no name, a label or a number that is cut. Fix those cells with a
+   patch before you go on, and every `FIX` line of the data check too. A `check` line needs a look: fix it when a reader
+   would miss something, or say the choice in the block's subtitle; a name shortened with "…" can stay. When the same
+   `FIX` line of the drawing is there after two patches, stop and tell the person. "No open page shows board" means
+   nothing ran the blocks yet: step 10 does.
 8. Data from an API, a command line tool or a connector should stay fresh. Push the rows you fetched
    AND save the command that fetched them as a recipe for that table, so the board refreshes on a timer
    with no model call: `morph recipe add <board> <table> --every 15m --format json -- <command…>`. The
@@ -74,7 +82,12 @@ local Morph server and starts one if none answers. If `morph` is not on PATH, ru
    gives one row with one number, and a limit: `morph alert add <board> "Refund rate, %" --above 5 "<sql>"`.
    It runs each time the board's data changes and gives a desktop notice once per crossing. Without a recipe
    or new rows nothing changes, so say that too. Add no alert that the person did not ask for.
-10. End with `morph open <board>` and tell the person the URL it prints, and in one or two sentences what
+10. Look at the board before you report: `morph shot <board>` saves pictures of the top section and the detail section
+   (`--block <name>` for one block) and prints their paths and what does not show. Read the images with your file tool.
+   Check that the note says what the numbers say, that nothing is cut or empty, and that the top answers the question;
+   fix what is wrong, once. Without a browser on the machine the command says what to do. For a one-line change, a
+   picture of that block is enough.
+11. End with `morph open <board>` and tell the person the URL it prints, and in one or two sentences what
    the board shows.
 
 ## A link from the page

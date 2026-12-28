@@ -58,5 +58,5 @@ export const shapePreset = (raw: Record<string, unknown>): Preset => {
 // The proposals, and the questions about the data as the model wrote them (the caller drops answered ones).
 export const proposePresets = async (label: string, schema: string): Promise<{ presets: Preset[]; questions: unknown[] }> => {
   const answer = await json({ system: PROMPT, user: `Data source: ${label}\n\n${schema}`, schema: SCHEMA, name: "board_presets", maxTokens: 3200 });
-  return { questions: Array.isArray(answer.questions) ? answer.questions : [], presets: (Array.isArray(answer.presets) ? answer.presets : []).slice(0, 4).map((preset) => shapePreset(preset as Record<string, unknown>)) };
+  return { questions: Array.isArray(answer.questions) ? answer.questions : [], presets: (Array.isArray(answer.presets) ? answer.presets : []).slice(0, 4).map((preset: unknown) => shapePreset(preset as Record<string, unknown>)) };
 };

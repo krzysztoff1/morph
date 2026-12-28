@@ -1,5 +1,5 @@
 import "./config";
-import { copyFileSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join, resolve } from "node:path";
 import { Agent, MODEL, describe, type Runner, type Session } from "./agent";
 import { Database } from "./db";
@@ -14,7 +14,8 @@ import { proofOf } from "./proof";
 import { auditBoard, currentAudit, hashOf, refreshGaps, type BlockView } from "./audit";
 import { addRule, deleteRule, forgetRules, loadRules, withRules } from "./rules";
 import { cleanName, createStore } from "./boards";
-import { importFile, POSTGRES, safeUrl, withoutUrl } from "./sources";
+import { importFile, importTables, POSTGRES, safeUrl, withoutUrl } from "./sources";
+import { mayNeedReader, readsDirectly, transform, type Reader } from "./transform";
 import { createControl, publicRecipe } from "./control";
 import { engineInfo, engineModel, runTurn } from "./engine";
 import { engineBoard, engineGate, guard, TOKEN, withToken } from "./guard";
@@ -22,6 +23,7 @@ import { loadAlerts } from "./alerts";
 import { notify } from "./notify";
 import { forgetRecipes, loadRecipes } from "./recipes";
 import { writeDone, writeLock } from "./push";
+import { appendRows, type Appended } from "./append";
 import { describeViews, forgetViews, loadViews, prelude, viewDocs } from "./views";
 
 const ROOT = resolve(import.meta.dir, "..");
@@ -35,6 +37,9 @@ const VENDOR: Record<string, string> = Object.fromEntries(Object.entries({
   "vue.js": "vue/dist/vue.esm-browser.prod.js",
   "echarts.js": "echarts/dist/echarts.esm.min.js",
   "geist.woff2": "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2",
+  "geist-ext.woff2": "@fontsource-variable/geist/files/geist-latin-ext-wght-normal.woff2",
+  "hedvig.woff2": "@fontsource/hedvig-letters-serif/files/hedvig-letters-serif-latin-400-normal.woff2",
+  "hedvig-ext.woff2": "@fontsource/hedvig-letters-serif/files/hedvig-letters-serif-latin-ext-400-normal.woff2",
   "geist-mono.woff2": "@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2",
 }).map(([name, spec]) => [name, Bun.resolveSync(spec, ROOT)]));
 const HOST_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'";
@@ -68,12 +73,9 @@ const loadApp = async (source: string): Promise<App | null> => {
   apps.set(source, app);
   return app;
 };
-// When saving is off, boards change only in memory: nothing is written to disk or deleted from it.
-let saveOn = true;
 const saving = new Map<string, Timer>();
 const saveApp = (source: string) => {
   clearTimeout(saving.get(source));
-  if (!saveOn) return;
   saving.set(source, setTimeout(async () => {
     const app = apps.get(source);
     if (!app) return;
@@ -85,12 +87,11 @@ const saveApp = (source: string) => {
     if (store.has(source)) store.write(source, { app, sessions: kept });
   }, 400));
 };
-const dropApp = async (source: string, force = false) => {
+const dropApp = async (source: string) => {
   const app = apps.get(source);
   for (const page of app?.pages ?? []) if (page.session) sessions.delete(page.session);
   apps.set(source, null);
   clearTimeout(saving.get(source));
-  if (!saveOn && !force) return;
   if (store.has(source)) store.write(source, { app: null, sessions: {} });
 };
 const publicApp = (app: App | null) => app && app.pages.length > 0 && { name: app.name, goal: app.goal ?? null, range: app.range ?? null, pages: app.pages.map((page) => ({ id: page.id, title: page.title, icon: page.icon, brief: page.brief, custom: Boolean(page.custom), built: Boolean(page.session && sessions.get(page.session)?.versions.length) })) };
@@ -195,7 +196,7 @@ const rerun = async (source: Source, app: App, session: Session) => {
   const names = source.schema.tables.map((table) => table.name);
   for (const [name, table] of fresh) {
     const undated = await probeUndated(table.sql, traps, names, (sql, views) => runner.probe!(sql, views), loadViews(BOARDS, source.id));
-    session.tables.set(name, { columns: table.columns, rows: table.rows, sql: table.sql, title: table.title, ms: table.ms, own: table.own, ...(undated ? { undated } : {}) });
+    session.tables.set(name, { columns: table.columns, rows: table.rows, sql: table.sql, title: table.title, ms: table.ms, own: table.own, ...(table.truncated ? { truncated: true } : {}), ...(undated ? { undated } : {}) });
   }
   // The two definitions of a block are measured again on the new rows. No model call.
   await refreshGaps(session, source.schema.traps ?? [], source.schema.tables.map((table) => table.name), (sql) => runner.query(sql)).catch(() => {});
@@ -248,35 +249,6 @@ const file = (path: string, cache = "no-store", csp?: string) => {
 };
 
 const REPORT_BRIEF = "Build the board for this data.";
-
-const sse = (run: (emit: (type: string, payload?: Record<string, unknown>) => void) => Promise<void>) => {
-  const encoder = new TextEncoder();
-  const stream = new ReadableStream({
-    async start(controller) {
-      let open = true;
-      const emit = (type: string, payload: Record<string, unknown> = {}) => {
-        if (!open) return;
-        try {
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type, ...payload })}\n\n`));
-        } catch {
-          open = false;
-        }
-      };
-      try {
-        await run(emit);
-      } catch (error) {
-        console.error(error);
-        const message = String((error as Error)?.message ?? error);
-        emit("error", { message });
-        if (!body.repair) reply({ role: "morph", text: message.slice(0, 400), error: true });
-        saveApp(sourceId);
-      }
-      open = false;
-      controller.close();
-    },
-  });
-  return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" } });
-};
 
 // Answers to questions: each answer is saved as a rule with the question's topic, so it steers every later call and
 // the question is not asked again. Questions come back from the page as it showed them and are checked again here.
@@ -387,8 +359,15 @@ const ask = async (request: Request) => {
         await runTurn({ session: active, runner: runnerFor(source, app!), schema: await docsOf(source), rules: await loadRules(BOARDS, sourceId), label, emit, question, repair: body.repair ? String(body.repair) : undefined, signal: request.signal, answers, facts: factsOf(source.schema, sourceId) });
         saveApp(sourceId);
       } catch (error) {
-        console.error(error);
-        emit("error", { message: String((error as Error)?.message ?? error) });
+        // The person closed the page or left it: nobody waits for this turn, and it is no failure.
+        const message = String((error as Error)?.message ?? error);
+        if (!request.signal.aborted) {
+          console.error(error);
+          // The failure is part of the chat, with "Try again". A repair is Morph's own request, so it stays out of it.
+          if (!body.repair) reply({ role: "morph", text: message.slice(0, 400), error: true });
+        }
+        emit("error", { message });
+        saveApp(sourceId);
       }
       open = false;
       controller.close();
@@ -436,10 +415,31 @@ const cellHashes = (cells: { name: string; source: string }[] = []) => Object.fr
 
 // A file from the page. With ?board=<id> its tables go into that board (a table with the same name is
 // replaced) and the board's saved queries run again: same layout, new numbers, no model call. Without
-// it, the file starts a new board named after it.
+// it, the file starts a new board named after it. With &append=<table>, the file's rows go into that table, without the
+// rows that are there already (src/append.ts).
 const upload = (request: Request, url: URL) => {
   const target = url.searchParams.get("board");
   return target && store.has(target) ? control.watched(target, () => loadFile(request, url)) : loadFile(request, url);
+};
+// The readers that Claude wrote for a board's files, by file name.
+const readersOf = (id: string): Record<string, Reader> => { try { return JSON.parse(readFileSync(join(store.dir(id), "readers.json"), "utf8")); } catch { return {}; } };
+// The file is read into a DuckDB file of its own first, as for a new table (encoding, column names, types), so a file that
+// cannot be read never touches the board.
+const appendFile = async (file: string, path: string, table: string, ready?: Parameters<typeof importTables>[0]) => {
+  const made: string[] = [];
+  const read = async (texts: string[] = []) => {
+    const output = `${file}.${made.length}.duckdb`;
+    made.push(output);
+    const names = ready ? await importTables(ready, output) : await importFile(file, output, table, undefined, texts);
+    if (!names.includes(table) && names.length !== 1) throw new Error(`The file has the tables ${names.join(", ")}, and none is called ${table}. Nothing was added.`);
+    return { output, name: names.includes(table) ? table : names[0] };
+  };
+  try {
+    const { output, name } = await read();
+    return await appendRows(path, table, output, name, !ready && /\.(csv|tsv|txt)$/i.test(file) ? async (columns) => (await read(columns)).output : null);
+  } finally {
+    for (const output of made) for (const part of [output, `${output}.wal`]) rmSync(part, { force: true });
+  }
 };
 const loadFile = async (request: Request, url: URL) => {
   const form = await request.formData();
@@ -447,6 +447,8 @@ const loadFile = async (request: Request, url: URL) => {
   if (!(blob instanceof File)) return json({ error: "No file." }, 400);
   const target = url.searchParams.get("board");
   if (target && !store.has(target)) return json({ error: "Unknown board." }, 404);
+  const into = url.searchParams.get("append");
+  if (into && !target) return json({ error: "Appending needs a board." }, 400);
   const stem = basename(blob.name, extname(blob.name));
   const id = target ?? (await store.create(cleanName(form.get("name")) || cleanName(stem.replace(/[-_]+/g, " ")) || "Upload")).id;
   const temp = join(store.home, "uploads", `${crypto.randomUUID()}${extname(blob.name).toLowerCase()}`);
@@ -456,23 +458,45 @@ const loadFile = async (request: Request, url: URL) => {
     presets.delete(id);
     const had = target ? await loadApp(id) : null;
     // A DuckDB file that starts a board is copied whole, so its table comments (hints for the model) stay.
+    let appended: Appended | null = null;
     const whole = !target && extname(blob.name).toLowerCase() === ".duckdb";
-    const tables = await writeLock(id, async () => {
+    // A file that DuckDB cannot read goes to Claude, which writes a reader for it (transform.ts). That takes a while, so
+    // it happens before the board is locked.
+    let read: Awaited<ReturnType<typeof transform>> | null = null;
+    const learn = async () => {
+      if (!engineInfo().ready) throw new Error("Morph reads CSV, TSV, JSON, Parquet, SQLite and DuckDB by itself. For any other file it needs Claude Code, which is not installed here.");
+      read = await transform(new Uint8Array(await blob.arrayBuffer()), blob.name, readersOf(id)[blob.name] ?? null);
+      writeFileSync(join(store.dir(id), "readers.json"), JSON.stringify({ ...readersOf(id), [blob.name]: read.reader }));
+      return read;
+    };
+    if (!readsDirectly(blob.name) || readersOf(id)[blob.name]) await learn();
+    const load = () => writeLock(id, async () => {
       closeOpen(id);
       try {
+        if (into) { appended = await appendFile(temp, store.data(id), into, read?.tables); return [into]; }
+        if (read) return await importTables(read.tables, store.data(id));
         if (!whole) return await importFile(temp, store.data(id), stem);
         copyFileSync(temp, store.data(id));
         return null;
       } finally { closeOpen(id); }
     });
+    const tables = await load().catch(async (error) => {
+      // Rows that do not fit the table they are added to are the person's question, not the model's.
+      if (read || into || !mayNeedReader(blob.name) || !engineInfo().ready) throw error;
+      // It has a name that DuckDB knows, but not the layout. When Claude cannot read it either, the first error says more.
+      await learn().catch(() => { throw error; });
+      return load();
+    });
     const source = await openSource(id);
-    for (const table of tables ?? source.schema.tables.map((item) => item.name)) store.setOrigin(id, table, { kind: "file", from: blob.name });
+    const note = (read as Awaited<ReturnType<typeof transform>> | null)?.reader.note;
+    // A lookup table stays editable in the page when rows are added to it.
+    for (const table of tables ?? source.schema.tables.map((item) => item.name)) store.setOrigin(id, table, { kind: into && store.meta(id).origins?.[table]?.kind === "lookup" ? "lookup" : "file", from: blob.name, ...(note ? { note } : {}) });
     const refreshed = had ? await refresh(source, had) : null;
     control.broadcast({ type: "boards" });
-    return json({ ...(await boardInfo(id)), refreshed, created: !target });
+    return json({ ...(await boardInfo(id)), refreshed, created: !target, appended, ...(note ? { note, model: (read as any).model } : {}), ...(target ? {} : { similar: control.similar(id, source.schema.tables) }) });
   } catch (error) {
     if (!target) store.remove(id);
-    return json({ error: String((error as Error)?.message ?? error).slice(0, 300) }, 422);
+    return json({ error: String((error as Error)?.message ?? error).slice(0, 600) }, 422);
   } finally {
     rmSync(temp, { force: true });
   }
@@ -546,7 +570,8 @@ const exportReport = async (sourceId: string, version: number, theme: string, la
   const chosen = session?.versions[version] ?? session?.versions[session.versions.length - 1];
   if (!session || !chosen) return json({ error: "No report to export." }, 404);
   bundle = process.env.MORPH_DEV ? null : bundle;
-  const [js, runtime, css, sans, mono, land] = await Promise.all([viewerBundle(), sandboxScript(), Bun.file(join(WEB, "styles.css")).text(), base64(VENDOR["geist.woff2"]), base64(VENDOR["geist-mono.woff2"]), Bun.file(join(WEB, "land.json")).text()]);
+  const fonts = Object.keys(VENDOR).filter((name) => name.endsWith(".woff2"));
+  const [js, runtime, css, land, ...faces] = await Promise.all([viewerBundle(), sandboxScript(), Bun.file(join(WEB, "styles.css")).text(), Bun.file(join(WEB, "land.json")).text(), ...fonts.map((name) => base64(VENDOR[name]))]);
   const closeTag = (text: string) => text.replace(/<\/(script)/gi, "<\\/$1");
   const payload = {
     title: app!.name, source: nameOf(sourceId), exported: new Date().toISOString(), model: MODEL, theme, currency: source.currency, dates: spanOfBoard(source, app!.range), layout: layout ?? app!.layout ?? {}, code: chosen.code,
@@ -555,7 +580,7 @@ const exportReport = async (sourceId: string, version: number, theme: string, la
     land: /\b(Globe|Map)\b/.test(chosen.code) ? JSON.parse(land) : null,
     sandbox: `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="content-security-policy" content="${SANDBOX_CSP.replace("; sandbox allow-scripts", "")}"></head><body><script>${closeTag(runtime)}</scr` + `ipt></body></html>`,
   };
-  const styles = css.replace('url("/vendor/geist.woff2")', `url(data:font/woff2;base64,${sans})`).replace('url("/vendor/geist-mono.woff2")', `url(data:font/woff2;base64,${mono})`);
+  const styles = fonts.reduce((text, name, index) => text.replace(`url("/vendor/${name}")`, `url(data:font/woff2;base64,${faces[index]})`), css);
   const html = `<!doctype html>
 <html lang="en" data-theme="${theme}">
 <head>
@@ -671,17 +696,7 @@ const server = Bun.serve({
       return target.startsWith(WEB + "/") ? file(target) : new Response("Not found", { status: 404 });
     }
     if (path.startsWith("/vendor/")) return VENDOR[path.slice(8)] ? file(VENDOR[path.slice(8)], "public, max-age=86400") : new Response("Not found", { status: 404 });
-    if (path === "/api/meta") return json({ model: engineModel(), save: saveOn, start: process.env.MORPH_START === "now" ? "now" : "ask", boards: await Promise.all(store.list().map((meta) => boardInfo(meta.id))) });
-    if (path === "/api/save" && request.method === "POST") {
-      const body = await request.json().catch(() => ({}));
-      const was = saveOn;
-      saveOn = Boolean(body.on);
-      // Off resets everything to the default state: every saved board is deleted, on disk and in memory.
-      if (!saveOn && (was || body.reset)) for (const source of new Set([...boardIds(), ...apps.keys()])) await dropApp(source, true);
-      // Turned on again: write what is in memory now.
-      if (saveOn && !was) for (const source of apps.keys()) saveApp(source);
-      return json({ save: saveOn });
-    }
+    if (path === "/api/meta") return json({ model: engineModel(), start: process.env.MORPH_START === "now" ? "now" : "ask", boards: await Promise.all(store.list().map((meta) => boardInfo(meta.id))) });
     // The red-team page is a development tool: it is in the repository, not in the package.
     if (path === "/redteam") return existsSync(join(WEB, "redteam.html")) ? page(join(WEB, "redteam.html")) : new Response("Not found", { status: 404 });
     if (path === "/api/honeypot") {

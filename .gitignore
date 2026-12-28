@@ -6,3 +6,7 @@ tmp/
 *.duckdb.wal
 !sample/meteorites-demo.duckdb
 !sample/saas-demo.duckdb
+
+# Kept on the author's computer: the film sources, and the deploy config with the server's address
+/video/
+/site/config/

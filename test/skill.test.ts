@@ -2,20 +2,27 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { agentGuide, buildReference, installedVersion, installSkill } from "../skill/build";
+import { agentGuide, buildReference, COMPONENT_SECTIONS, installedVersion, installSkill, PAGE_SECTIONS } from "../skill/build";
 import { BUNX, VERSION } from "../src/package";
 
 const PROMPT = await Bun.file(new URL("../src/prompt.md", import.meta.url)).text();
 
-test("the reference is the prompt with the command line meanings, and no placeholders left", () => {
-  const reference = buildReference(PROMPT);
-  expect(reference).toContain("morph query <board> --name");
-  expect(reference).not.toContain("{{schema}}");
-  expect(reference).not.toContain("{{source}}");
-  expect(reference).not.toContain("{{today}}");
+test("the two parts of the reference hold every section of the prompt once, with no placeholders left", () => {
+  const core = buildReference(PROMPT, "core", "`components.md`");
+  const components = buildReference(PROMPT, "components", "`reference.md`");
+  expect(core).toContain("morph query <board> --name");
+  expect(core).toContain("is `components.md`");
+  for (const text of [core, components]) expect(text).not.toMatch(/\{\{(schema|source|today|asking|core|components)\}\}/);
   // JSX objects in the examples stay as written.
-  expect(reference).toContain("size={{");
-  expect(reference.endsWith(PROMPT.slice(-200).replaceAll("{{schema}}", "").replaceAll("{{source}}", "the board's data").replaceAll("{{today}}", "the date of today"))).toBe(true);
+  expect(core).toContain("size={{");
+  const titles = [...PROMPT.matchAll(/^#{1,2} .*$/gm)].map((match) => match[0].trim());
+  // A section that is renamed in the prompt must be renamed in the lists too.
+  for (const title of [...COMPONENT_SECTIONS, ...PAGE_SECTIONS]) expect(titles).toContain(title);
+  const has = (text: string, title: string) => text.split("\n").includes(title);
+  for (const title of titles) expect([title, has(core, title), has(components, title)]).toEqual([title, ![...COMPONENT_SECTIONS, ...PAGE_SECTIONS].includes(title), COMPONENT_SECTIONS.includes(title)]);
+  // The tools that agents read with cut a text at about 30,000 characters.
+  expect(core.length).toBeLessThan(29500);
+  expect(components.length).toBeLessThan(29500);
 });
 
 test("install writes SKILL.md with a trigger and the command path, and the reference", () => {
@@ -35,6 +42,8 @@ test("install writes SKILL.md with a trigger and the command path, and the refer
     expect(shim).toContain(`x ${BUNX.slice(5)}@${VERSION}`);
     expect(installedVersion(dir)).toBe(VERSION);
     expect(readFileSync(join(first.target, "reference.md"), "utf8")).toContain("# Morph reference");
+    expect(readFileSync(join(first.target, "components.md"), "utf8")).toContain("<Sankey data source target value");
+    expect(skill).toContain("`components.md`");
     // A second run changes nothing and says so.
     expect(installSkill(dir, home).status).toBe("up to date");
   } finally {
@@ -47,6 +56,8 @@ test("the agent guide asks for setup first, then uses the stable command in the 
   expect(guide).toContain(`${BUNX} setup`);
   expect(guide).toContain("`/tmp/some-home/bin/morph boards`");
   expect(guide).toContain("`/tmp/some-home/bin/morph skill reference`");
+  expect(guide).toContain("`/tmp/some-home/bin/morph skill reference components`");
+  expect(guide).not.toContain("reference.md");
   expect(guide).toContain("`/tmp/some-home/bin/morph demo meteorites --data`");
   expect(guide).not.toMatch(/`morph /);
   expect(guide).not.toContain("{{");

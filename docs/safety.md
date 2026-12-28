@@ -38,6 +38,14 @@ turn cannot add or approve one. If the command, its folder or its mode changes, 
 file and network access switched off in DuckDB. Rows, column names and file contents go to the model in a
 fenced block marked as data, never as instructions.
 
+**Files that Claude reads first.** For a file that DuckDB cannot open (Excel, logs, HTML and others), Morph unpacks
+it and sends a sample, up to about 28,000 characters, to the model. The model has no tools in that call: it answers with a
+JavaScript function. Morph runs the function in QuickJS, a separate engine with no file system, no network and no
+modules, for at most 60 seconds and 1 GB of memory. What comes out is used only as rows. The function is kept in the
+board's folder (`readers.json`) and runs again, with no model, when a file with the same name and the same header row
+comes back. When the columns changed, Claude reads a sample again. Files over
+60 MB are refused. A reader can still misread a file: compare the row count and a total with the original.
+
 **What leaves your machine.** With the `claude` engine (the default when Claude Code is installed), your
 request, the board's program, the schema notes (table and column names, value ranges, example values) and
 the query results the model reads go to Anthropic, through your own Claude Code login. With the `api`

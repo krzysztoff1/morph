@@ -2,19 +2,20 @@
 // from one kind to another the same instance morphs instead of being replaced.
 import { h, defineComponent, onMounted, onBeforeUnmount, ref, watch } from "/vendor/vue.js";
 import * as echarts from "/vendor/echarts.js";
-import { resolveFormat, categoryFormatter, num, timeAxis, fillPeriods, partialPeriods, countLike, compact } from "/assets/format.js";
+import { categoryFormatter, num, timeAxis, fillPeriods, partialPeriods, countLike, compact } from "/assets/format.js";
+import { HOVER, formatsVersion, resolveFormat } from "/assets/formats.js";
 import { deref } from "/assets/store.js";
-import { theme, colors, tune } from "/assets/theme.js";
+import { theme, colors, tune, flip } from "/assets/theme.js";
 
 // The palette follows the theme: index it at draw time.
 export const PALETTE = new Proxy([], { get: (_, key) => (key === "length" ? colors().palette.length : colors().palette[key]) });
-const MONO = "-apple-system, BlinkMacSystemFont, system-ui, Geist, sans-serif";
-const SANS = "-apple-system, BlinkMacSystemFont, system-ui, Geist, sans-serif";
+const MONO = "Geist, -apple-system, BlinkMacSystemFont, system-ui, sans-serif";
+const SANS = "Geist, -apple-system, BlinkMacSystemFont, system-ui, sans-serif";
 const axisLabel = () => ({ color: colors().ink3, fontSize: 11, fontFamily: MONO });
 const splitLine = () => ({ lineStyle: { color: colors().grid } });
 const tooltip = () => ({
   backgroundColor: colors().tooltipBg, borderColor: colors().tooltipLine, borderWidth: 1, borderRadius: 8, padding: [8, 10], confine: true,
-  textStyle: { color: colors().ink, fontSize: 12, fontFamily: SANS }, extraCssText: `backdrop-filter:blur(8px);box-shadow:${colors().tooltipShadow};`,
+  textStyle: { color: colors().tooltipInk, fontSize: 12, fontFamily: SANS }, extraCssText: `backdrop-filter:blur(8px);box-shadow:${colors().tooltipShadow};`,
 });
 const MORPH = { enabled: true, divideShape: "clone" };
 // The first and last day of the data on the board (the host sets a getter), so a partial first or last week shows.
@@ -33,6 +34,26 @@ const fade = (color, alpha) => {
   return `rgba(${parseInt(hex.slice(1, 3), 16)},${parseInt(hex.slice(3, 5), 16)},${parseInt(hex.slice(5, 7), 16)},${alpha})`;
 };
 const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+// Halftone: a bar is a light tint with a grid of dots in its colour, so its edge stays exact and the texture is Morph's own.
+// The pattern is drawn at double size for sharp screens. Without a page (tests) the plain colour is used.
+const CELL = 6;
+const halftones = new Map();
+export const halftone = (color, { tint = 0.5, dot = 0.43 } = {}) => {
+  if (typeof document === "undefined" || typeof color !== "string") return color;
+  const key = `${color}|${tint}|${dot}`;
+  if (!halftones.has(key)) {
+    if (halftones.size > 400) halftones.clear();
+    const image = document.createElement("canvas"), size = CELL * 2;
+    image.width = image.height = size;
+    const paper = image.getContext?.("2d");
+    if (!paper) return color;
+    paper.fillStyle = color;
+    paper.globalAlpha = tint; paper.fillRect(0, 0, size, size);
+    paper.globalAlpha = 1; paper.beginPath(); paper.arc(size / 2, size / 2, size * dot, 0, Math.PI * 2); paper.fill();
+    halftones.set(key, { image, repeat: "repeat", scaleX: 0.5, scaleY: 0.5, solid: color });
+  }
+  return halftones.get(key);
+};
 const rowsOf = (props) => {
   const data = deref(props.data);
   return Array.isArray(data) ? data.filter((row) => row && typeof row === "object") : [];
@@ -83,13 +104,17 @@ const seriesOf = (props, rows, xKey, categories, rest = "ghost") => {
     : (Array.isArray(props.y) ? props.y : [props.y || firstKey(rows, (value) => typeof value === "number", [xKey])]).filter(Boolean).map((key) => ({ key, label: key }));
   return list.map((item, index) => ({ id: item.key, label: item.label, color: cssColor(item.color, PALETTE[index % PALETTE.length]), values: rows.map((row) => row[item.key]) }));
 };
+// The dot next to a name in a tooltip: a bar's texture is an image, so its plain colour stands in.
+const marker = (color) => `<span style="display:inline-block;width:8px;height:8px;margin-right:7px;border-radius:50%;background:${flip(color?.solid ?? (typeof color === "string" ? color : "currentColor"))}"></span>`;
 const axisTooltip = (format, labelOf, single, skip) => (items) => {
   items = skip ? items.filter((item) => !skip.has(item.seriesName)) : items;
+  // The dashed tail of a line repeats a point of the line itself: one row per name.
+  items = items.filter((item) => !String(item.seriesId).endsWith("·tail") || !items.some((other) => other !== item && other.seriesName === item.seriesName && typeof (Array.isArray(other.value) ? other.value[1] : other.value) === "number"));
   if (!items.length) return "";
-  const title = `<div style="color:${colors().ink3};margin-bottom:6px;font-family:${MONO};font-size:11px">${escapeHtml(labelOf(items[0].axisValue))}</div>`;
+  const title = `<div style="color:${colors().tooltipInk2};margin-bottom:6px;font-family:${MONO};font-size:11px">${escapeHtml(labelOf(items[0].axisValue))}</div>`;
   const valueOf = (item) => (Array.isArray(item.value) ? item.value[1] : item.value);
   const lines = items.filter((item) => item.seriesId !== undefined && valueOf(item) !== null && valueOf(item) !== undefined && valueOf(item) !== "-").slice(0, 14).map((item) => {
-    const name = single ? "" : `<span style="color:${colors().ink2}">${item.marker}${escapeHtml(item.seriesName)}</span>&nbsp;&nbsp;`;
+    const name = single ? "" : `<span style="color:${colors().tooltipInk2}">${marker(item.color)}${escapeHtml(item.seriesName)}</span>&nbsp;&nbsp;`;
     return `<div style="display:flex;justify-content:space-between;gap:16px">${name}<b style="font-family:${MONO};font-weight:500">${escapeHtml(format(valueOf(item)))}</b></div>`;
   });
   return title + lines.join("");
@@ -107,6 +132,9 @@ const topRows = (rows, xKey, yKey, limit) => {
   return { rows: rows.filter((row) => keep.has(row)), cut: rows.length - limit };
 };
 
+// The net of each stack, which the tooltip of a diverging bar chart shows.
+const netsOf = (props, series) => (props.stacked && series.length > 1 ? series[0].values.map((_, position) => series.reduce((total, item) => total + (Number(item.values[position]) || 0), 0)) : []);
+
 const barOption = (props) => {
   const all = rowsOf(props);
   const xKey = props.x || firstKey(all, (value) => typeof value === "string") || Object.keys(all[0] || {})[0];
@@ -116,7 +144,7 @@ const barOption = (props) => {
   const categories = categoriesOf(rows, xKey, Boolean(props.by));
   const series = seriesOf(props, rows, xKey, categories, "sum");
   const label = categoryFormatter(categories);
-  const format = resolveFormat(props.format);
+  const format = resolveFormat(props.format, false, [...series.flatMap((item) => item.values), ...netsOf(props, series)]);
   const single = series.length === 1;
   const highlight = listOf(props.highlight ?? props.selected);
   const category = {
@@ -140,7 +168,7 @@ const barOption = (props) => {
       ...ANIMATION,
       // ECharts draws a decal (the hatch of a partial bar) only with its aria decals on; every other bar has none.
       aria: partial.size ? { enabled: true, decal: { show: true } } : undefined,
-      tooltip: { ...tooltip(), trigger: "axis", axisPointer: { type: "shadow", shadowStyle: { color: colors().grid } }, formatter: partialNote(diverging ? (items) => `${tip(items)}<div style="display:flex;justify-content:space-between;gap:16px;margin-top:4px;border-top:1px solid ${colors().grid};padding-top:4px"><span style="color:${colors().ink2}">Net</span><b style="font-family:${MONO};font-weight:500">${escapeHtml(format(items.reduce((total, item) => total + (Number(item.value) || 0), 0)))}</b></div>` : tip, partial) },
+      tooltip: { ...tooltip(), trigger: "axis", axisPointer: { type: "shadow", shadowStyle: { color: colors().grid } }, formatter: partialNote(diverging ? (items) => `${tip(items)}<div style="display:flex;justify-content:space-between;gap:16px;margin-top:4px;border-top:1px solid ${colors().grid};padding-top:4px"><span style="color:${colors().tooltipInk2}">Net</span><b style="font-family:${MONO};font-weight:500">${escapeHtml(format(items.reduce((total, item) => total + (Number(item.value) || 0), 0)))}</b></div>` : tip, partial) },
       grid: { left: 4, right: horizontal ? 64 : 12, top: 14, bottom: 4, containLabel: true },
       xAxis: horizontal ? value : category,
       yAxis: horizontal ? category : value,
@@ -152,7 +180,7 @@ const barOption = (props) => {
           const own = single && props.color && !props.by ? cssColor(row?.[props.color], null) : null;
           const dimmed = single && highlight.length > 0 && !highlight.includes(String(categories[position]));
           const color = own || item.color;
-          return { value: entry, groupId: String(categories[position]), itemStyle: { ...(partial.has(String(categories[position])) ? partialBar(color) : partial.size ? { decal: { symbol: "none" } } : {}), color: dimmed ? fade(color, 0.25) : color, borderRadius: diverging || (props.stacked && index < series.length - 1) ? 0 : Number(entry) < 0 ? flipped : radius } };
+          return { value: entry, groupId: String(categories[position]), itemStyle: { ...(partial.has(String(categories[position])) ? partialBar(color) : partial.size ? { decal: { symbol: "none" } } : {}), color: dimmed ? halftone(color, { tint: 0.24, dot: 0.27 }) : halftone(color), borderRadius: diverging || (props.stacked && index < series.length - 1) ? 0 : Number(entry) < 0 ? flipped : radius } };
         }),
       })),
     },
@@ -176,7 +204,7 @@ const lineOption = (props) => {
   const series = periods ? Object.assign(found.map((item) => ({ ...item, values: fillPeriods(given, periods.keys, item.values, shared ?? (countLike(item.values, item.id) || countLike(item.values, item.label))) })), { hidden: found.hidden }) : found;
   const partial = markedPartial(props, rows, xKey, partialPeriods(periods, spanOf()));
   const label = categoryFormatter(categories);
-  const format = resolveFormat(props.format);
+  const format = resolveFormat(props.format, false, series.flatMap((item) => item.values));
   const single = series.length === 1;
   const named = series.filter((item) => !item.ghost);
   const marks = (Array.isArray(props.marks) ? props.marks : []).filter((mark) => mark && mark.x !== undefined);
@@ -191,6 +219,14 @@ const lineOption = (props) => {
   const xAxis = linear
     ? { type: "value", min: categories[0], max: categories[categories.length - 1], axisLine: { show: false }, axisTick: { show: false }, splitLine: { show: false }, axisLabel: { ...axisLabel(), formatter: !props.formatX && categories.every((value) => Number.isInteger(value) && value >= 1800 && value <= 2200) ? String : resolveFormat(props.formatX, true), hideOverlap: true } }
     : { type: "category", data: categories, boundaryGap: false, axisLine: { show: false }, axisTick: { show: false }, axisLabel: { ...axisLabel(), formatter: label, hideOverlap: true } };
+  // A first or last period that is not complete must not read as a rise or a fall: the line to it is dashed and pale.
+  const ends = props.stacked || linear ? [] : [0, categories.length - 1].filter((at) => categories.length > 2 && partial.has(categories[at]));
+  const cut = (item) => (item.ghost ? item.values : item.values.map((value, at) => (ends.includes(at) ? null : value)));
+  const tails = ends.length ? series.filter((item) => !item.ghost).map((item) => ({
+    id: `${item.id}·tail`, name: item.label, type: "line", showSymbol: false, connectNulls: false, z: 2, animation: false, emphasis: { disabled: true },
+    data: item.values.map((value, at) => (ends.some((end) => at === end || at === end + (end === 0 ? 1 : -1)) ? value : null)),
+    lineStyle: { width: 1.75, type: [4, 4], color: item.color, opacity: 0.6 }, itemStyle: { color: item.color },
+  })) : [];
   const mark = (value) => (linear ? Number(value) : String(nearestCategory(categories, value)));
   return {
     height: props.height || 300,
@@ -201,14 +237,14 @@ const lineOption = (props) => {
       tooltip: { ...tooltip(), trigger: "axis", order: props.inverse ? "valueAsc" : "valueDesc", axisPointer: { type: "line", lineStyle: { color: colors().lineStrong } }, formatter: partialNote(axisTooltip(format, label, single, new Set(series.filter((item) => item.ghost).map((item) => item.label))), partial) },
       grid: { left: 4, right: named.length > 4 ? Math.min(Math.max(...named.map((item) => String(item.label).length), 3) * 6.6 + 14, 120) : 16, top: marks.length ? 28 : 14, bottom: 4, containLabel: true },
       xAxis,
-      yAxis: { type: "value", inverse: Boolean(props.inverse), min: props.inverse ? 1 : undefined, axisLabel: { ...axisLabel(), formatter: resolveFormat(props.format, true) }, splitLine: splitLine(), splitNumber: 4, scale: props.scale !== false },
-      series: series.map((item, index) => ({
-        id: item.id, name: item.label, type: "line", data: linear ? item.values.map((value, position) => [categories[position], value]).filter((pair) => pair[1] !== null && pair[1] !== undefined) : item.values, showSymbol: !dense && categories.length <= 16, symbolSize: 6, connectNulls: !periods,
+      yAxis: { type: "value", inverse: Boolean(props.inverse), min: props.inverse ? 1 : undefined, axisLabel: { ...axisLabel(), formatter: resolveFormat(props.format, true), hideOverlap: true }, splitLine: splitLine(), splitNumber: 4, scale: props.scale !== false },
+      series: [...series.map((item, index) => ({
+        id: item.id, name: item.label, type: "line", data: linear ? item.values.map((value, position) => [categories[position], value]).filter((pair) => pair[1] !== null && pair[1] !== undefined) : cut(item), showSymbol: !dense && categories.length <= 16, symbolSize: 6, connectNulls: !periods,
         smooth: props.smooth ? 0.3 : false, step: props.step ? "end" : false, universalTransition: MORPH, triggerLineEvent: true, labelLayout: { moveOverlap: "shiftY" }, stack: props.stacked && !item.ghost ? "total" : undefined, z: item.ghost ? 0 : item.dimmed ? 1 : 3,
         silent: Boolean(item.ghost), tooltip: item.ghost ? { show: false } : undefined, emphasis: item.ghost ? { disabled: true } : undefined,
         lineStyle: { width: item.ghost ? 0.8 : item.dimmed ? 1.25 : single ? 2.5 : 2, color: item.color, opacity: item.ghost ? 0.55 : 1 }, itemStyle: { color: item.color },
         endLabel: named.length > 4 ? { show: !item.ghost && (marked.length ? marked.includes(item.id) : leaders.has(item.id)), formatter: item.label, color: item.color, fontFamily: MONO, fontSize: 11, fontWeight: 600, distance: 6 } : undefined,
-        areaStyle: props.stacked && !item.ghost ? { color: fade(item.color, 0.42) } : props.area || (single && props.area !== false && !props.inverse) ? { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [{ offset: 0, color: fade(item.color, 0.16) }, { offset: 1, color: fade(item.color, 0) }]) } : undefined,
+        areaStyle: props.stacked && !item.ghost ? { color: halftone(item.color, { tint: 0.22, dot: 0.34 }), opacity: 0.9 } : props.area || (single && props.area !== false && !props.inverse) ? { color: halftone(item.color, { tint: 0, dot: 0.13 }), opacity: 0.75 } : undefined,
         markLine: index === 0 && marks.length ? {
           symbol: "none", silent: true, lineStyle: { color: colors().ink3, type: "dashed", width: 1 },
           label: { color: colors().ink2, fontSize: 11, fontFamily: SANS, formatter: (mark) => mark.name },
@@ -224,7 +260,7 @@ const lineOption = (props) => {
           silent: true, itemStyle: { color: fade(colors().warning, 0.1) }, label: { color: colors().warning, fontSize: 10, fontFamily: MONO, position: "insideTop" },
           data: bands.map((band) => [{ xAxis: mark(band.from), name: String(band.label ?? "") }, { xAxis: mark(band.to ?? band.from) }]),
         } : undefined,
-      })),
+      })), ...tails],
     },
   };
 };
@@ -243,7 +279,7 @@ const partialBar = (color) => ({ opacity: 0.55, decal: { symbol: "rect", symbolS
 const partialNote = (formatter, partial) => (items) => {
   const text = formatter(items);
   const note = items.length ? partial.get(items[0].axisValue) : null;
-  return text && note ? `${text}<div style="color:${colors().ink3};margin-top:6px;font-size:11px">${escapeHtml(note)}</div>` : text;
+  return text && note ? `${text}<div style="color:${colors().tooltipInk2};margin-top:6px;font-size:11px">${escapeHtml(note)}</div>` : text;
 };
 // The top of a stacked series at one position, so the hollow point sits on its line.
 const stackedAt = (series, index, position, stacked) => {
@@ -286,8 +322,6 @@ const scatterOption = (props) => {
   const numeric = Object.keys(rows[0] || {}).filter((key) => typeof rows[0][key] === "number");
   const xKey = props.x || numeric[0];
   const yKey = props.y || numeric.find((key) => key !== xKey);
-  const formatX = resolveFormat(props.formatX);
-  const formatY = resolveFormat(props.format ?? props.formatY);
   // On a logarithmic axis zero and less have no place.
   rows = rows.filter((row) => (!props.logX || row[xKey] > 0) && (!props.logY || row[yKey] > 0));
   // Thousands of points are a cloud: small, see-through dots with no outline, drawn without an animation.
@@ -297,6 +331,9 @@ const scatterOption = (props) => {
   // Whole numbers in a cloud would stand in stripes: each dot moves by less than half a step to the side. The tooltip gives the real value.
   const whole = cloud && rows.every((row) => Number.isInteger(row[xKey]));
   const aside = (index) => { const value = Math.sin(index * 127.1 + 311.7) * 43758.5453; return (value - Math.floor(value) - 0.5) * 0.9; };
+  const formatX = resolveFormat(props.formatX, false, cloud ? HOVER : rows.map((row) => row[xKey]));
+  // In a cloud the texts of the points are asked for one by one, when the person points at them.
+  const formatY = resolveFormat(props.format ?? props.formatY, false, cloud ? HOVER : rows.map((row) => row[yKey]));
   const groups = new Map();
   for (const row of rows) {
     const name = props.by ? String(row[props.by]) : "";
@@ -320,7 +357,7 @@ const scatterOption = (props) => {
     select: (params) => params.data?.name,
     option: {
       ...ANIMATION,
-      tooltip: { ...tooltip(), trigger: "item", formatter: (item) => `<div style="color:${colors().ink3};margin-bottom:4px">${escapeHtml(item.name || item.seriesName)}</div><b style="font-family:${MONO};font-weight:500">${escapeHtml(years ? String(item.value[2] ?? item.value[0]) : formatX(item.value[2] ?? item.value[0]))} · ${escapeHtml(formatY(item.value[1]))}</b>` },
+      tooltip: { ...tooltip(), trigger: "item", formatter: (item) => `<div style="color:${colors().tooltipInk2};margin-bottom:4px">${escapeHtml(item.name || item.seriesName)}</div><b style="font-family:${MONO};font-weight:500">${escapeHtml(years ? String(item.value[2] ?? item.value[0]) : formatX(item.value[2] ?? item.value[0]))} · ${escapeHtml(formatY(item.value[1]))}</b>` },
       grid: { left: 24, right: 20, top: 14, bottom: 30, containLabel: true },
       ...(cloud ? { animation: false } : {}),
       xAxis: { ...axis(xKey, years ? (value) => String(value) : resolveFormat(props.formatX, true), props.logX), ...(cloud && !props.logX ? { min: (value) => (whole ? Math.round(value.min) : value.min), max: (value) => (whole ? Math.round(value.max) : value.max) } : {}) },
@@ -345,7 +382,6 @@ const donutOption = (props) => {
   const rows = rowsOf(props);
   const labelKey = props.label || firstKey(rows, (value) => typeof value === "string") || Object.keys(rows[0] || {})[0];
   const valueKey = props.value || firstKey(rows, (value) => typeof value === "number", [labelKey]);
-  const format = resolveFormat(props.format);
   const total = rows.reduce((sum, row) => sum + (Number(row[valueKey]) || 0), 0);
   let items = rows.map((row, index) => ({ label: String(row[labelKey]), value: Number(row[valueKey]) || 0, color: cssColor(props.color ? row[props.color] : null, PALETTE[index % PALETTE.length]) }));
   if (items.length > 6) {
@@ -353,6 +389,7 @@ const donutOption = (props) => {
     const tail = ranked.slice(5);
     items = [...ranked.slice(0, 5), { label: `${tail.length} more`, value: tail.reduce((sum, item) => sum + item.value, 0), color: colors().faint }];
   }
+  const format = resolveFormat(props.format, false, items.map((item) => item.value));
   return {
     height: props.height || 220,
     legend: items.map((item) => ({ label: item.label, color: item.color, value: `${format(item.value)} · ${total ? Math.round((item.value / total) * 100) : 0}%` })),
@@ -360,7 +397,7 @@ const donutOption = (props) => {
     select: (params) => params.name,
     option: {
       ...ANIMATION,
-      tooltip: { ...tooltip(), trigger: "item", formatter: (item) => `<div style="color:${colors().ink3}">${escapeHtml(item.name)}</div><b>${escapeHtml(format(item.value))}</b> · ${Math.round(item.percent)}%` },
+      tooltip: { ...tooltip(), trigger: "item", formatter: (item) => `<div style="color:${colors().tooltipInk2}">${escapeHtml(item.name)}</div><b>${escapeHtml(format(item.value))}</b> · ${Math.round(item.percent)}%` },
       series: [{
         id: valueKey, type: "pie", radius: ["62%", "90%"], avoidLabelOverlap: false, label: { show: false }, emphasis: { scale: true, scaleSize: 4 }, universalTransition: MORPH,
         itemStyle: { borderColor: colors().surface, borderWidth: 3, borderRadius: 5 },
@@ -376,7 +413,6 @@ const heatmapOption = (props) => {
   const xKey = props.x || keys[0];
   const yKey = props.y || keys[1];
   const valueKey = props.value || firstKey(rows, (value) => typeof value === "number", [xKey, yKey]);
-  const format = resolveFormat(props.format);
   const allXs = [...new Set(rows.map((row) => row[xKey]))];
   let ys = [...new Set(rows.map((row) => row[yKey]))];
   if (allXs.every((value) => typeof value === "number")) allXs.sort((a, b) => a - b);
@@ -401,6 +437,7 @@ const heatmapOption = (props) => {
   }
   const cells = [...sums].map(([key, [total, n]]) => { const [x, y] = key.split("|").map(Number); return [x, y, total / n]; });
   const values = cells.map((cell) => cell[2]);
+  const format = resolveFormat(props.format, false, values);
   const xLabel = categoryFormatter(xs);
   // The colour scale spans the 4th to 96th percentile, so one outlier does not flatten the rest.
   const ordered = [...values].sort((a, b) => a - b);
@@ -415,7 +452,7 @@ const heatmapOption = (props) => {
     legend: [],
     select: (params) => ys[params.value?.[1]],
     option: {
-      tooltip: { ...tooltip(), formatter: (item) => `<div style="color:${colors().ink3}">${escapeHtml(ys[item.value[1]])} · ${escapeHtml(xLabel(xs[item.value[0]]))}${bin > 1 ? ` · mean of ${bin}` : ""}</div><b style="font-family:${MONO}">${escapeHtml(format(item.value[2]))}</b>` },
+      tooltip: { ...tooltip(), formatter: (item) => `<div style="color:${colors().tooltipInk2}">${escapeHtml(ys[item.value[1]])} · ${escapeHtml(xLabel(xs[item.value[0]]))}${bin > 1 ? ` · mean of ${bin}` : ""}</div><b style="font-family:${MONO}">${escapeHtml(format(item.value[2]))}</b>` },
       grid: { left: 4, right: 8, top: 8, bottom: 4, containLabel: true },
       xAxis: { type: "category", data: xs, position: "top", axisLine: { show: false }, axisTick: { show: false }, axisLabel: { ...axisLabel(), formatter: xLabel, hideOverlap: true }, splitArea: { show: false } },
       yAxis: { type: "category", data: ys, inverse: true, axisLine: { show: false }, axisTick: { show: false }, axisLabel: { ...axisLabel(), fontFamily: SANS, color: colors().ink2, width: 150, overflow: "truncate" } },
@@ -438,12 +475,12 @@ const histogramOption = (props) => {
   const rows = rowsOf(props);
   const key = props.value || props.x || firstKey(rows, (value) => typeof value === "number");
   const values = rows.map((row) => Number(row[key])).filter(Number.isFinite);
-  const format = resolveFormat(props.format);
   const bins = Math.min(Math.max(Number(props.bins) || 12, 4), 30);
   const low = Math.min(...values, 0 + (values.length ? Infinity : 0));
   const high = Math.max(...values, values.length ? -Infinity : 1);
   const width = (high - low) / bins || 1;
   const counts = Array.from({ length: bins }, () => 0);
+  const format = resolveFormat(props.format, false, values.length ? Array.from({ length: bins + 1 }, (_, index) => low + index * width) : []);
   for (const value of values) counts[Math.min(Math.floor((value - low) / width), bins - 1)] += 1;
   const labels = counts.map((_, index) => format(low + index * width));
   return {
@@ -451,11 +488,11 @@ const histogramOption = (props) => {
     legend: [],
     option: {
       ...ANIMATION,
-      tooltip: { ...tooltip(), trigger: "axis", axisPointer: { type: "shadow", shadowStyle: { color: colors().grid } }, formatter: (items) => `<div style="color:${colors().ink3}">${escapeHtml(format(low + items[0].dataIndex * width))} – ${escapeHtml(format(low + (items[0].dataIndex + 1) * width))}</div><b>${num(items[0].value)}</b>` },
+      tooltip: { ...tooltip(), trigger: "axis", axisPointer: { type: "shadow", shadowStyle: { color: colors().grid } }, formatter: (items) => `<div style="color:${colors().tooltipInk2}">${escapeHtml(format(low + items[0].dataIndex * width))} – ${escapeHtml(format(low + (items[0].dataIndex + 1) * width))}</div><b>${num(items[0].value)}</b>` },
       grid: { left: 4, right: 10, top: 12, bottom: 4, containLabel: true },
       xAxis: { type: "category", data: labels, axisLine: { show: false }, axisTick: { show: false }, axisLabel: { ...axisLabel(), hideOverlap: true } },
       yAxis: { type: "value", axisLabel: { ...axisLabel() }, splitLine: splitLine(), splitNumber: 3 },
-      series: [{ id: "bins", type: "bar", barCategoryGap: "8%", universalTransition: MORPH, data: counts, itemStyle: { color: colors().palette[0], borderRadius: [3, 3, 0, 0] } }],
+      series: [{ id: "bins", type: "bar", barCategoryGap: "8%", universalTransition: MORPH, data: counts, itemStyle: { color: halftone(colors().palette[0]), borderRadius: [3, 3, 0, 0] } }],
     },
   };
 };
@@ -465,9 +502,9 @@ const calendarOption = (props) => {
   const rows = rowsOf(props);
   const dateKey = props.date || props.x || firstKey(rows, (value) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}/.test(value));
   const valueKey = props.value || props.y || firstKey(rows, (value) => typeof value === "number");
-  const format = resolveFormat(props.format);
   let cells = rows.filter((row) => row[dateKey] && Number.isFinite(Number(row[valueKey])) && row[valueKey] !== null).map((row) => [String(row[dateKey]).slice(0, 10), Number(row[valueKey])]).sort((a, b) => (a[0] < b[0] ? -1 : 1));
   if (cells.length > 371) cells = cells.slice(-371);
+  const format = resolveFormat(props.format, false, cells.map((cell) => cell[1]));
   const ordered = cells.map((cell) => cell[1]).sort((a, b) => a - b);
   const low = ordered[Math.floor(ordered.length * 0.03)] ?? 0;
   const high = ordered[Math.min(ordered.length - 1, Math.ceil(ordered.length * 0.97))] ?? 1;
@@ -477,7 +514,7 @@ const calendarOption = (props) => {
     height: props.height || 200,
     legend: [],
     option: {
-      tooltip: { ...tooltip(), formatter: (item) => `<div style="color:${colors().ink3}">${escapeHtml(categoryFormatter([item.value[0]])(item.value[0]))}</div><b>${escapeHtml(format(item.value[1]))}</b>` },
+      tooltip: { ...tooltip(), formatter: (item) => `<div style="color:${colors().tooltipInk2}">${escapeHtml(categoryFormatter([item.value[0]])(item.value[0]))}</div><b>${escapeHtml(format(item.value[1]))}</b>` },
       visualMap: { show: false, min: signedScale ? -edge : Math.min(low, 0), max: signedScale ? edge : high > low ? high : low + 1, inRange: { color: props.invert ? colors().div : signedScale ? colors().coldWarm : colors().seq } },
       calendar: {
         top: 22, left: 30, right: 4, bottom: 2, range: cells.length ? [cells[0][0], cells[cells.length - 1][0]] : new Date().getFullYear(), cellSize: ["auto", "auto"],
@@ -495,7 +532,7 @@ const treemapOption = (props) => {
   const rows = rowsOf(props);
   const labelKey = props.label || firstKey(rows, (value) => typeof value === "string") || Object.keys(rows[0] || {})[0];
   const valueKey = props.value || firstKey(rows, (value) => typeof value === "number", [labelKey]);
-  const format = resolveFormat(props.format);
+  const format = resolveFormat(props.format, false, rows.map((row) => row[valueKey]));
   const picked = listOf(props.selected);
   const items = rows.map((row) => ({ name: String(row[labelKey]), value: Math.max(Number(row[valueKey]) || 0, 0), own: cssColor(props.color ? row[props.color] : null, null) })).sort((a, b) => b.value - a.value).slice(0, 30);
   const top = items[0]?.value || 1;
@@ -506,7 +543,7 @@ const treemapOption = (props) => {
     select: (params) => params.name,
     option: {
       ...ANIMATION,
-      tooltip: { ...tooltip(), formatter: (item) => `<div style="color:${colors().ink3}">${escapeHtml(item.name)}</div><b>${escapeHtml(format(item.value))}</b>` },
+      tooltip: { ...tooltip(), formatter: (item) => `<div style="color:${colors().tooltipInk2}">${escapeHtml(item.name)}</div><b>${escapeHtml(format(item.value))}</b>` },
       series: [{
         type: "treemap", left: 0, right: 0, top: 0, bottom: 0, roam: false, nodeClick: false, breadcrumb: { show: false }, universalTransition: MORPH,
         itemStyle: { borderColor: colors().surface, borderWidth: 0, gapWidth: 3, borderRadius: 6 },
@@ -526,7 +563,7 @@ const funnelOption = (props) => {
   const rows = rowsOf(props).slice(0, 8);
   const labelKey = props.label || firstKey(rows, (value) => typeof value === "string") || Object.keys(rows[0] || {})[0];
   const valueKey = props.value || firstKey(rows, (value) => typeof value === "number", [labelKey]);
-  const format = resolveFormat(props.format);
+  const format = resolveFormat(props.format, false, rows.map((row) => row[valueKey]));
   const first = Number(rows[0]?.[valueKey]) || 1;
   const ramp = [...colors().seq].reverse();
   return {
@@ -535,7 +572,7 @@ const funnelOption = (props) => {
     select: (params) => params.name,
     option: {
       ...ANIMATION,
-      tooltip: { ...tooltip(), formatter: (item) => `<div style="color:${colors().ink3}">${escapeHtml(item.name)}</div><b>${escapeHtml(format(item.value))}</b> · ${Math.round((item.value / first) * 100)}% of the first step` },
+      tooltip: { ...tooltip(), formatter: (item) => `<div style="color:${colors().tooltipInk2}">${escapeHtml(item.name)}</div><b>${escapeHtml(format(item.value))}</b> · ${Math.round((item.value / first) * 100)}% of the first step` },
       series: [{
         type: "funnel", left: 0, right: 0, top: 2, bottom: 2, sort: "none", gap: 4, minSize: "22%", universalTransition: MORPH,
         label: { position: "inside", fontFamily: SANS, fontSize: 12, formatter: (item) => `{name|${item.name}}  ${format(item.value)} · ${Math.round((item.value / first) * 100)}%`, rich: { name: { fontWeight: 600 } } },
@@ -564,39 +601,82 @@ export const sankeyLinks = (rows, sourceKey, targetKey, valueKey) => {
   }
   return [...sums].map(([key, value]) => { const [source, target] = JSON.parse(key); return { source, target, value }; });
 };
-const sankeyOption = (props) => {
+// One line of a node's label. Nodes stand at least this far apart, so no label hides another.
+const SANKEY_LINE = 16;
+// When the last column has more nodes than labels fit, its smallest nodes become one node with their total. A person's
+// own category may be called "All other", so the name is one that no node has. `keep` are nodes that never fold.
+export const foldSankey = (links, most, keep = []) => {
+  const names = new Set(links.flatMap((link) => [link.source, link.target]));
+  const sources = new Set(links.map((link) => link.source));
+  const totals = new Map();
+  for (const link of links) if (!sources.has(link.target)) totals.set(link.target, (totals.get(link.target) || 0) + link.value);
+  if (totals.size <= most) return { links, folded: null };
+  const free = [...totals].filter(([name]) => !keep.includes(name)).sort((a, b) => a[1] - b[1]);
+  const inside = free.slice(0, totals.size - most + 1);
+  if (inside.length < 2) return { links, folded: null };
+  let name = "All other";
+  for (let count = 0; names.has(name); count += 1) name = `All other (${inside.length} small${count ? `, ${count + 1}` : ""})`;
+  const small = new Set(inside.map(([own]) => own));
+  const joined = sankeyLinks(links.map((link) => (small.has(link.target) ? { ...link, target: name } : link)), "source", "target", "value");
+  return { links: joined, folded: { name, items: inside.reverse().map(([own, value]) => ({ name: own, value })) } };
+};
+// The width of a text as the canvas draws it.
+const widthOf = (text, font) => echarts.format.getTextRect(String(text), font).width;
+const sankeyOption = (props, size) => {
   const rows = rowsOf(props);
   const strings = Object.keys(rows[0] || {}).filter((key) => typeof rows[0][key] === "string");
   const sourceKey = props.source || strings[0];
   const targetKey = props.target || strings.find((key) => key !== sourceKey);
   const valueKey = props.value || firstKey(rows, (value) => typeof value === "number", [sourceKey, targetKey]);
-  const format = resolveFormat(props.format);
-  const links = sankeyLinks(rows, sourceKey, targetKey, valueKey);
-  const names = [...new Set(links.flatMap((link) => [link.source, link.target]))];
+  const all = sankeyLinks(rows, sourceKey, targetKey, valueKey);
+  const everyName = [...new Set(all.flatMap((link) => [link.source, link.target]))];
   const picked = listOf(props.highlight ?? props.selected);
+  const height = props.height || Math.max(240, Math.min(everyName.length * 26, 520));
+  const [boxWidth, boxHeight] = [size?.width || 640, size?.height || height];
+  // The gaps between the nodes take at most half of the height, so the flows keep the other half.
+  const { links, folded } = foldSankey(all, Math.max(3, Math.floor((boxHeight * 0.5) / SANKEY_LINE) + 1), picked);
+  const names = [...new Set(links.flatMap((link) => [link.source, link.target]))];
   const own = new Map(props.color ? rows.map((row) => [String(row[targetKey]), cssColor(row[props.color], null)]) : []);
-  const colorOf = new Map(names.map((name, index) => [name, cssColor(props.colors?.[name], null) || own.get(name) || PALETTE[index % PALETTE.length]]));
+  // A node's colour comes from its place among all nodes, so it stays when a larger or smaller block folds others.
+  const colorOf = new Map(names.map((name) => [name, name === folded?.name ? colors().faint : cssColor(props.colors?.[name], null) || own.get(name) || PALETTE[everyName.indexOf(name) % PALETTE.length]]));
   // A node's total: what flows into it, or out of it for a first node.
   const into = new Map();
   const out = new Map();
   for (const link of links) { into.set(link.target, (into.get(link.target) || 0) + link.value); out.set(link.source, (out.get(link.source) || 0) + link.value); }
   const totalOf = (name) => Math.max(into.get(name) || 0, out.get(name) || 0);
+  const format = resolveFormat(props.format, false, [...names.map(totalOf), ...links.map((link) => link.value), ...(folded?.items || []).map((item) => item.value)]);
   const touches = (link) => !picked.length || picked.includes(link.source) || picked.includes(link.target);
+  // The right margin holds the longest label of the last column. It takes at most half of the chart: past that the
+  // name is shortened, never its number, and the tooltip has the whole name.
+  const ends = names.filter((name) => !out.has(name));
+  const nameFont = `600 12px ${SANS}`;
+  const roomFor = (name) => widthOf(name, nameFont) + widthOf(`  ${format(totalOf(name))}`, `12px ${SANS}`) + 12;
+  const right = Math.ceil(Math.min(Math.max(...ends.map(roomFor), 40), boxWidth / 2));
+  const shortName = (name) => {
+    if (out.has(name) || roomFor(name) <= right) return name;
+    let text = name;
+    while (text.length > 3 && roomFor(name) - widthOf(name, nameFont) + widthOf(`${text}…`, nameFont) > right) text = text.slice(0, -1).trimEnd();
+    return `${text}…`;
+  };
+  const LISTED = 12;
+  const foldedList = folded ? folded.items.slice(0, LISTED).map((item) => `<div style="display:flex;justify-content:space-between;gap:16px"><span style="color:${colors().ink2}">${escapeHtml(item.name)}</span><b style="font-family:${MONO};font-weight:500">${escapeHtml(format(item.value))}</b></div>`).join("") + (folded.items.length > LISTED ? `<div style="color:${colors().ink3}">and ${folded.items.length - LISTED} more</div>` : "") : "";
+  const listed = (name) => (name === folded?.name ? `<div style="margin-top:6px;border-top:1px solid ${colors().grid};padding-top:6px">${foldedList}</div>` : "");
   return {
-    height: props.height || Math.max(240, Math.min(names.length * 26, 520)),
+    height,
     legend: [],
-    select: (params) => (params.dataType === "edge" ? params.data?.target : params.name),
+    // "All other" is no category of the data, so a click on it picks nothing.
+    select: (params) => { const name = params.dataType === "edge" ? params.data?.target : params.name; return name === folded?.name ? null : name; },
     option: {
       ...ANIMATION,
       tooltip: {
         ...tooltip(), trigger: "item",
         formatter: (item) => item.dataType === "edge"
-          ? `<div style="color:${colors().ink3}">${escapeHtml(item.data.source)} → ${escapeHtml(item.data.target)}</div><b style="font-family:${MONO};font-weight:500">${escapeHtml(format(item.data.value))}</b>${out.get(item.data.source) ? ` · ${Math.round((item.data.value / out.get(item.data.source)) * 100)}% of ${escapeHtml(item.data.source)}` : ""}`
-          : `<div style="color:${colors().ink3}">${escapeHtml(item.name)}</div><b style="font-family:${MONO};font-weight:500">${escapeHtml(format(totalOf(item.name)))}</b>`,
+          ? `<div style="color:${colors().tooltipInk2}">${escapeHtml(item.data.source)} → ${escapeHtml(item.data.target)}</div><b style="font-family:${MONO};font-weight:500">${escapeHtml(format(item.data.value))}</b>${out.get(item.data.source) ? ` · ${Math.round((item.data.value / out.get(item.data.source)) * 100)}% of ${escapeHtml(item.data.source)}` : ""}${listed(item.data.target)}`
+          : `<div style="color:${colors().tooltipInk2}">${escapeHtml(item.name)}</div><b style="font-family:${MONO};font-weight:500">${escapeHtml(format(totalOf(item.name)))}</b>${listed(item.name)}`,
       },
       series: [{
-        type: "sankey", left: 2, right: 120, top: 6, bottom: 6, nodeGap: names.length > 12 ? 6 : 10, labelLayout: { hideOverlap: true }, nodeWidth: 12, draggable: false, layoutIterations: 32, emphasis: { focus: "adjacency" },
-        label: { color: colors().ink2, fontFamily: SANS, fontSize: 12, minMargin: 5, formatter: (item) => `{name|${item.name}}  ${format(totalOf(item.name))}`, rich: { name: { color: colors().ink, fontWeight: 600 } } },
+        type: "sankey", left: 2, right, top: 8, bottom: 8, nodeGap: Math.min(SANKEY_LINE, Math.max(4, (boxHeight * 0.5) / Math.max(names.length - 1, 1), (boxHeight * 0.5) / Math.max(ends.length - 1, 1))), labelLayout: { hideOverlap: true }, nodeWidth: 12, draggable: false, layoutIterations: 32, emphasis: { focus: "adjacency" },
+        label: { color: colors().ink2, fontFamily: SANS, fontSize: 12, lineHeight: 14, minMargin: 0, formatter: (item) => `{name|${shortName(item.name)}}  ${format(totalOf(item.name))}`, rich: { name: { color: colors().ink, fontWeight: 600, lineHeight: 14 } } },
         lineStyle: { color: "gradient", curveness: 0.5 },
         data: names.map((name) => ({ name, itemStyle: { color: colorOf.get(name), borderWidth: 0, opacity: !picked.length || picked.includes(name) || links.some((link) => touches(link) && (link.source === name || link.target === name)) ? 1 : 0.3 } })),
         links: links.map((link) => ({ ...link, lineStyle: { opacity: touches(link) ? (picked.length ? 0.55 : 0.32) : 0.06 } })),
@@ -608,7 +688,22 @@ const sankeyOption = (props) => {
 const BUILDERS = { Sankey: sankeyOption, BarChart: barOption, LineChart: lineOption, Scatter: scatterOption, Donut: donutOption, Heatmap: heatmapOption, Histogram: histogramOption, Calendar: calendarOption, Treemap: treemapOption, Funnel: funnelOption };
 
 // The option of one chart, for a check outside the page (tests render it with ECharts on the server).
-export const chartOption = (kind, spec) => BUILDERS[kind](spec);
+// `size` is the box it is drawn in ({ width, height }).
+export const chartOption = (kind, spec, size) => BUILDERS[kind](spec, size);
+
+// ECharts leaves out a rise of a line that is under 2 px. On a step chart the next flat part then starts too low and
+// draws as a slope. On those lines every rise counts.
+export const exactSteps = (chart) => {
+  for (const line of chart.getZr().storage.getDisplayList(true)) {
+    if (!/^ec-poly/.test(line.type) || !line.segmentIgnoreThreshold) continue;
+    line.segmentIgnoreThreshold = 0;
+    line.path = null;
+    line.dirtyShape();
+  }
+};
+
+// The charts on the page, by their element, for the look at the drawn page (drawn.js). `idle`: nothing left to draw.
+export const liveCharts = new Map();
 
 export const Chart = defineComponent({
   name: "UiChart",
@@ -634,7 +729,7 @@ export const Chart = defineComponent({
     const apply = () => {
       let next;
       try {
-        next = BUILDERS[props.kind](props.spec);
+        next = BUILDERS[props.kind](props.spec, element.value ? { width: element.value.clientWidth, height: element.value.clientHeight } : undefined);
       } catch (error) {
         return;
       }
@@ -646,22 +741,36 @@ export const Chart = defineComponent({
       // Under the marks of a morph (swarm.js) the chart draws its end state at once: the marks are the motion.
       const covered = Boolean(element.value?.closest('[data-pouring], [data-swarm="loose"], [data-swarm="form"]'));
       if (covered) next.option.animation = false;
-      if (chart) chart.setOption(next.option, { notMerge: true, lazyUpdate: !covered });
+      if (!chart) return;
+      const live = liveCharts.get(element.value);
+      if (live) Object.assign(live, { idle: false, kind: props.kind });
+      chart.setOption(next.option, { notMerge: true, lazyUpdate: !covered });
     };
 
     onMounted(() => {
       apply();
       chart = echarts.init(element.value, null, { renderer: "canvas" });
+      const live = { chart, kind: props.kind, idle: false };
+      liveCharts.set(element.value, live);
+      chart.on("finished", () => { live.idle = true; });
       chart.on("click", onClick);
-      observer = new ResizeObserver(() => chart && chart.resize());
+      chart.on("rendered", () => { if (props.spec.step) exactSteps(chart); });
+      observer = new ResizeObserver(() => {
+        if (!chart) return;
+        chart.resize();
+        // A flow is laid out for its box: how many labels fit, and how wide the longest is.
+        if (props.kind === "Sankey") apply();
+      });
       observer.observe(element.value);
       apply();
     });
     onBeforeUnmount(() => {
       if (observer) observer.disconnect();
+      for (const [node, live] of liveCharts) if (live.chart === chart) liveCharts.delete(node);
       if (chart) chart.dispose();
     });
-    watch(() => `${theme.mode}:${props.kind}:${JSON.stringify(spanOf())}:${JSON.stringify(props.spec)}`, apply);
+    // A format that the program wrote itself gets its texts a moment later: then the chart draws again with them.
+    watch(() => { const spec = JSON.stringify(props.spec); return `${theme.mode}:${props.kind}:${JSON.stringify(spanOf())}:${spec.includes('"__key"') ? formatsVersion() : ""}:${spec}`; }, apply);
 
     return () => h("div", { class: ["ui-chart", built.value.legendSide && "ui-chart--side", props.spec.onSelect && "is-selectable"] }, [
       !built.value.legendSide && built.value.legend.length ? legend(built.value.legend) : null,

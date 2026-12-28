@@ -76,6 +76,13 @@ export const ordered = (cells, layout, compose) => {
   }).sort((a, b) => a.key - b.key || a.index - b.index).map((item) => item.cell);
 };
 
+// The board's title and its one-sentence finding, above the blocks. The top section fills what is left of the screen.
+export const BoardHead = (title, note, after = null) => (title || note || after ? h("header", { class: "report__head" }, [
+  title ? h("h1", { class: "report__title" }, title) : null,
+  note ? h("p", { class: "report__note", key: note }, note) : null,
+  after,
+]) : null);
+
 export const Board = defineComponent({
   name: "MorphBoard",
   props: { cells: { type: Array, required: true }, layout: { type: Object, default: () => ({}) }, compose: { type: Object, default: null }, ctx: { type: Object, required: true }, editable: Boolean, flash: Boolean, writing: Boolean, chrome: { type: Function, default: null }, zoomed: { type: String, default: null }, zoom: { type: Function, default: null }, stack: Boolean },
