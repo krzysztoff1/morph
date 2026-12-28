@@ -389,6 +389,9 @@ export const createControl = (host: Host) => {
   const runBoard = (request: Request) => host.engineBoard?.(request.headers.get("x-morph-token")) ?? null;
   const sender = (request: Request) => (runBoard(request) !== null ? "engine" : request.headers.get("x-morph-client") === "cli" ? "cli" : "page");
 
+  // Reviews that the command line asked for: `done` turns true when the person closes the dialog, with yes or no.
+  const reviews = new Map<string, { n: number; done: boolean }>();
+
   const recipeRoute = async (id: string, rest: string, request: Request) => {
     if (!store.has(id)) return fail("Unknown board.", 404);
     const method = request.method;
@@ -404,6 +407,27 @@ export const createControl = (host: Host) => {
       updateRecipes(store.root, id, (recipes) => [...recipes.filter((item) => item.id !== recipe.id), recipe]);
       broadcast({ type: "boards" });
       return json(publicRecipe(recipe));
+    }
+    // A review only shows the dialog and waits for it. It approves nothing: each approval is its own request below.
+    if (rest === "/review" && method === "GET") return json({ ...(reviews.get(id) ?? { n: 0, done: true }), recipes: list().map(publicRecipe) });
+    if (rest === "/review" && method === "POST") {
+      const recipes = list().map(publicRecipe);
+      const waiting = recipes.filter((item) => item.approval !== "approved");
+      const url = `http://127.0.0.1:${host.port}/?board=${encodeURIComponent(id)}&review`;
+      const review = { n: (reviews.get(id)?.n ?? 0) + 1, done: !waiting.length };
+      reviews.set(id, review);
+      if (waiting.length) {
+        broadcast({ type: "review", id });
+        // The dialog may be in a tab that is not in front.
+        try { host.notify?.({ title: `Morph: ${store.meta(id).name}`, text: waiting.length === 1 ? `The recipe for ${waiting[0].table} waits for your approval.` : `${waiting.length} recipes wait for your approval.` }); } catch (error) { console.warn("[notify]", error); }
+      }
+      return json({ ...review, recipes, tabs: clients.size, url });
+    }
+    if (rest === "/review/done" && method === "POST") {
+      const review = reviews.get(id);
+      if (review) review.done = true;
+      broadcast({ type: "review", id, done: true });
+      return json({ ok: true });
     }
     const [, recipeId, action] = rest.match(/^\/([a-z_][a-z0-9_]*)(\/approve|\/run)?$/) ?? [];
     if (!recipeId || !list().some((item) => item.id === recipeId)) return fail("Unknown recipe.", 404);

@@ -75,9 +75,13 @@ local Morph server and starts one if none answers. If `morph` is not on PATH, ru
    Run the command once yourself first and check its output. Put no secret in it: read keys from the
    environment or a file the person keeps.
    Data you can reach only through a connector inside Claude has no recipe; say the board will not
-   refresh by itself. A recipe does not run until the person approves it; you cannot approve it, and
-   `morph recipe approve` refuses to run from your shell. Tell the person to approve it in the page
-   (Data → the recipe → Approve) or by typing `morph recipe approve <board> <recipe>` in their terminal.
+   refresh by itself. A recipe does not run until the person approves it, and you cannot
+   approve it: a "yes" in chat is not an approval. Add all the recipes first, then run `morph recipe review <board>`
+   once. It shows them together in the page and waits for the person's click. Say in chat that the dialog is open
+   before you run it. Exit code 5 means no answer yet: run it once more, then go on and tell the person that the
+   recipes wait. Exit code 2 means the person said no to some: do not ask again. After a yes, `morph recipe list
+   <board>` shows whether the first runs worked. Write recipes of one source with the same lines and only the select
+   on its own line, so the person reads the shared part once.
 9. When the person wants to know that a number moved ("tell me when refunds pass 5%"), add an alert: SQL that
    gives one row with one number, and a limit: `morph alert add <board> "Refund rate, %" --above 5 "<sql>"`.
    It runs each time the board's data changes and gives a desktop notice once per crossing. Without a recipe

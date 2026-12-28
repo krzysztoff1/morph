@@ -84,3 +84,49 @@ test("a block made from a result that was cut at the row limit is marked, until 
   await morph.morph(["data", "push", "many", "sales"], rows(10));
   await mark.waitFor({ state: "detached" });
 }, 60_000);
+
+test("morph recipe review: one dialog for all waiting recipes, and the command line gets the answer", async () => {
+  const command = (table: string) => `set -eu\ncat <<'CSV'\nname\n${table}\nCSV`;
+  const add = (table: string, text = command(table)) => morph.morph(["recipe", "add", "many", table, "--every", "1h", "--format", "csv", "--", text]);
+  const review = (wait = "20") => morph.morph(["recipe", "review", "many", "--json", "--wait", wait]).then((out) => JSON.parse(out), (error) => String(error));
+  const waits = async () => JSON.parse(await morph.morph(["recipe", "list", "many", "--json"])).filter((item: any) => item.approval !== "approved").map((item: any) => item.id);
+  for (const table of ["orders", "plans", "users"]) await add(table);
+  const dialog = page.locator(".modal__box");
+  const approve = dialog.getByRole("button", { name: /^Approve/ });
+
+  // No: nothing is approved, and the command ends at once.
+  let answer = review();
+  await dialog.waitFor();
+  expect(await approve.isDisabled()).toBe(true);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  expect(await answer).toContain('"declined"');
+  expect(await waits()).toEqual(["orders", "plans", "users"]);
+
+  // Yes to two of three. The shared lines show once.
+  answer = review();
+  await dialog.waitFor();
+  expect(await dialog.locator("pre", { hasText: "set -eu" }).count()).toBe(1);
+  await dialog.getByRole("checkbox").nth(2).uncheck();
+  await dialog.getByRole("button", { name: "Approve 2 and run" }).click();
+  expect(await answer).toContain('"declined"');
+  expect(await waits()).toEqual(["users"]);
+
+  // A command that changes while the dialog is open is not approved by the click.
+  answer = review();
+  await dialog.waitFor();
+  await add("users", "echo changed");
+  await page.waitForTimeout(1000);
+  expect(await dialog.textContent()).not.toContain("echo changed");
+  await approve.click();
+  await answer;
+  expect(await waits()).toEqual(["users"]);
+
+  // The link that opens when no page is open shows the dialog too, and a yes ends the command with success.
+  await add("users");
+  await page.goto(`${morph.url}/?board=many&review`);
+  await dialog.waitFor();
+  answer = review();
+  await approve.click();
+  expect((await answer).status).toBe("approved");
+  expect(await waits()).toEqual([]);
+}, 60_000);
