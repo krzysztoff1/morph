@@ -19,6 +19,7 @@ morph data add <board> <file|postgres://…> [table]
 morph data add <board> <file> <table> --append   only the rows that the table does not have yet
 morph data push <board> <table> <file>
 morph recipe add|list|run|remove|approve <board> …
+morph recipe review <board>   show all recipes that wait in one dialog, and wait for the answer (--wait <seconds>)
 morph alert add|list|remove|test <board> …
 morph open <board>            show the board in the browser
 morph shot <board>            save pictures of the board (--block <name>, --width <px>, --out <dir>)

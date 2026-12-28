@@ -248,6 +248,27 @@ test("recipes: added unapproved, approved only with the shown hash and never by 
   expect((await call(`${base}/ticks`, { method: "DELETE", body: {} })).body.removed).toBe("ticks");
 });
 
+test("a review shows every waiting recipe and ends with the person's answer, but approves nothing itself", async () => {
+  await call("/api/boards", { method: "POST", body: { name: "Many" } });
+  const base = "/api/boards/many/recipes";
+  expect((await call(`${base}/review`, { method: "POST", body: {} })).body).toMatchObject({ done: true, recipes: [] });
+  for (const table of ["a", "b"]) await call(base, { method: "POST", body: { table, command: "echo '[{\"n\":1}]'", cwd: dir, every: "1h" } });
+  const before = notices.length;
+  const asked = await call(`${base}/review`, { method: "POST", body: {} });
+  expect(asked.body.done).toBe(false);
+  expect(asked.body.url).toContain("?board=many&review");
+  expect(notices.slice(before)).toEqual(["2 recipes wait for your approval."]);
+  expect((await call(`${base}/review`)).body.done).toBe(false);
+  expect((await call(`${base}/review/done`, { method: "POST", body: {} })).status).toBe(200);
+  const answered = (await call(`${base}/review`)).body;
+  expect(answered.done).toBe(true);
+  expect(answered.recipes.map((item: any) => item.approval)).toEqual(["unapproved", "unapproved"]);
+  // A board turn can neither ask for a review nor answer one.
+  const engine = openEngineRun("many");
+  for (const path of ["/review", "/review/done"]) expect((await call(`${base}${path}`, { method: "POST", body: {}, headers: { "x-morph-token": engine } })).status).toBe(403);
+  closeEngineRun(engine);
+});
+
 test("run now while a recipe runs answers 409, and an approval whose body arrives after a change approves nothing", async () => {
   await call("/api/boards", { method: "POST", body: { name: "Slow" } });
   const base = "/api/boards/slow/recipes";

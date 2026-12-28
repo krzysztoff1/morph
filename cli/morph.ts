@@ -73,6 +73,9 @@ const HELP = `morph ${VERSION}: create and change Morph boards from a shell. A b
   morph recipe list <board>                 recipes, schedules, approval and last runs
   morph recipe run <board> <recipe>         run an approved recipe now
   morph recipe remove <board> <recipe>      remove a recipe (the table stays)
+  morph recipe review <board>               show every recipe that waits in one dialog in the page, and wait until the
+                                            person answers there. Exit code 0: all approved, 2: not all, 5: no answer yet
+        --wait <seconds>                    how long to wait (default 100)
   morph recipe approve <board> <recipe>     show the command and approve it (the person types yes; needs a terminal)
   morph alert add <board> "<name>" --above <n> | --below <n> "<sql>"
                                             a desktop notice when one number crosses a limit. The SQL gives one
@@ -110,7 +113,7 @@ for (let index = 0; index < argv.length; index++) {
   if (/^--[a-z-]+$/.test(arg)) {
     const key = arg.slice(2);
     const next = argv[index + 1];
-    if (["name", "title", "limit", "note", "url", "dir", "from", "every", "format", "mode", "cwd", "topic", "block", "above", "below", "width", "out", "like"].includes(key) && next !== undefined) { flags[key] = next; index++; }
+    if (["name", "title", "limit", "note", "url", "dir", "from", "every", "format", "mode", "cwd", "topic", "block", "above", "below", "width", "out", "like", "wait"].includes(key) && next !== undefined) { flags[key] = next; index++; }
     else flags[key] = true;
   } else if (arg === "-h") flags.help = true;
   else args.push(arg);
@@ -612,7 +615,7 @@ if (!command || command === "setup") {
     const quote = (word: string) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, "'\\''")}'`);
     const commandText = words.length === 1 ? words[0] : words.map(quote).join(" ");
     const recipe = await call("POST", base, { table: tableName, command: commandText, cwd: resolve(typeof flags.cwd === "string" ? flags.cwd : process.cwd()), every: flags.every || need(undefined, "--every"), format: flags.format || "json", mode: flags.mode || "replace" });
-    output(recipe, () => console.log(`recipe ${recipe.id} on board ${id}: ${escapeForTerminal(recipe.command)}\n  every ${recipe.every} · ${recipe.format} · ${recipe.mode} · in ${recipe.cwd}\n  NOT APPROVED: it does not run until the person approves it in the page (Data) or with: morph recipe approve ${id} ${recipe.id}`));
+    output(recipe, () => console.log(`recipe ${recipe.id} on board ${id}: ${escapeForTerminal(recipe.command)}\n  every ${recipe.every} · ${recipe.format} · ${recipe.mode} · in ${recipe.cwd}\n  NOT APPROVED: it does not run until the person approves it in the page. Ask for all that wait at once: morph recipe review ${id}`));
   } else if (sub === "list") {
     const { recipes } = await call("GET", base);
     output(recipes, () => {
@@ -627,10 +630,37 @@ if (!command || command === "setup") {
     const recipeId = need(rest[1], "recipe");
     const result = await call("DELETE", `${base}/${encodeURIComponent(recipeId)}`, {});
     output(result, () => console.log(`removed recipe ${recipeId}; table ${recipeId} keeps its last rows`));
+  } else if (sub === "review") {
+    // Only the page approves: this command opens its dialog, waits, and says what the person decided.
+    const seconds = flags.wait === undefined ? 100 : Number(flags.wait);
+    if (!Number.isFinite(seconds) || seconds < 0 || seconds > 3600) die("--wait is a number of seconds from 0 to 3600.");
+    const waits = (list: any[]) => list.filter((item) => item.approval !== "approved");
+    const asked = await call("POST", `${base}/review`, {});
+    const names = waits(asked.recipes).map((item) => item.id);
+    const report = (status: string, list: any[], code: number, text: string) => {
+      const left = waits(list).map((item) => item.id);
+      output({ status, approved: names.filter((name) => list.some((item) => item.id === name) && !left.includes(name)), waiting: left, url: asked.url }, () => console.log(text));
+      process.exit(code);
+    };
+    if (!names.length) report("approved", asked.recipes, 0, `no recipe on board ${id} waits for approval.`);
+    if (!asked.tabs && !process.env.MORPH_NO_BROWSER) openUrl(asked.url);
+    if (!flags.json) console.log(`${names.length === 1 ? "1 recipe waits" : `${names.length} recipes wait`} for the person (${names.join(", ")}): ${asked.url}`);
+    const end = Date.now() + seconds * 1000;
+    let now = asked;
+    // Another review of this board answers for this one too: its dialog holds every recipe that waits.
+    while (waits(now.recipes).length && !now.done && Date.now() < end) {
+      await Bun.sleep(Math.min(700, Math.max(0, end - Date.now())));
+      now = await call("GET", `${base}/review`);
+    }
+    const left = waits(now.recipes).map((item) => item.id);
+    const approved = names.filter((name) => !left.includes(name) && now.recipes.some((item: any) => item.id === name));
+    if (!left.length) report("approved", now.recipes, 0, `approved: ${approved.join(", ") || "none"}. The first run has started; morph recipe list ${id} shows how it went.`);
+    else if (now.done) report("declined", now.recipes, 2, `the person closed the dialog. Approved: ${approved.join(", ") || "none"}. Not approved: ${left.join(", ")}.`);
+    else report("waiting", now.recipes, 5, `no answer yet. Not approved: ${left.join(", ")}. The dialog stays open in the page; run the command again to wait longer.`);
   } else if (sub === "approve") {
     const recipeId = need(rest[1], "recipe");
     // Only a person at a terminal approves: a script, a pipe or an agent's shell has no terminal on stdin.
-    if (!process.stdin.isTTY) die("approving a recipe needs a person at a terminal (stdin is not a TTY). Approve it in the page: Data → the recipe → Approve.");
+    if (!process.stdin.isTTY) die(`approving a recipe needs a person at a terminal (stdin is not a TTY). To show it to the person in the page: morph recipe review ${id}`);
     const { recipes } = await call("GET", base);
     const recipe = recipes.find((item: any) => item.id === recipeId) ?? die(`no recipe ${recipeId} on board ${id}`, 3);
     // Shown escaped, so nothing in the text can hide part of it on this terminal.
@@ -642,7 +672,7 @@ if (!command || command === "setup") {
     if (answer !== "yes") die("not approved.");
     const approved = await call("POST", `${base}/${encodeURIComponent(recipeId)}/approve`, { hash: recipe.hash });
     console.log(`approved: recipe ${approved.id} runs every ${approved.every}.`);
-  } else die("use: morph recipe add|list|run|remove|approve <board> …");
+  } else die("use: morph recipe add|list|run|remove|review|approve <board> …");
 } else if (command === "alert") {
   const id = need(rest[0], "board");
   const base = `/api/boards/${encodeURIComponent(id)}/alerts`;

@@ -17,13 +17,14 @@ import { viewport } from "/assets/viewport.js";
 import * as swarm from "/assets/swarm.js";
 import { Chameleon, catchAt } from "/assets/chameleon.js";
 import { isTyping, pointedBlock } from "/assets/slash.js";
+import { groupRecipes, markDifference, waitingRecipes } from "/assets/review.js";
 
 // `morph shot` opens the page in a headless browser to take pictures: ?board=<id>&shot. That page only shows the board. It
 // changes nothing, asks no model, and is not one of the tabs that the command line counts.
 const SHOT = new URLSearchParams(location.search).has("shot");
 
 const state = reactive({
-  meta: null, boards: [], boardId: null, approving: null, editing: null, reports: {}, now: performance.now(), creating: false, newName: "", boardMenu: null, renaming: null, dataOpen: false,
+  meta: null, boards: [], boardId: null, review: null, recipeOpen: null, editing: null, reports: {}, now: performance.now(), creating: false, newName: "", boardMenu: null, renaming: null, dataOpen: false,
   exporting: false, picker: null, ranging: null, showCode: false, toast: "", dragging: false, dragAt: { x: 0, y: 0 }, uploading: false, learning: false, typing: null, typed: "", inspect: null, suggest: null, define: null, rulesOpen: false, blockDrafts: {},
   // Small screens: the ⋯ menu of the bar, and the block whose action sheet is open.
   moreOpen: false, blockMenu: null,
@@ -542,7 +543,7 @@ const load = async (source, keep = false) => {
 const fromUrl = (() => {
   const params = new URLSearchParams(location.search);
   const v = Number(params.get("v"));
-  return params.get("board") ? { board: params.get("board"), v: Number.isInteger(v) && v > 0 ? v : null, block: params.get("block"), view: params.get("view") || "zoom" } : null;
+  return params.get("board") ? { board: params.get("board"), v: Number.isInteger(v) && v > 0 ? v : null, block: params.get("block"), view: params.get("view") || "zoom", review: params.has("review") } : null;
 })();
 let restoring = fromUrl;
 const urlBlock = (report) => {
@@ -657,6 +658,14 @@ const outside = {
     if (source) { if (state.picker?.boardId !== source.id) state.picker = null; selectBoard(source); }
   },
   boards: () => refreshBoards(),
+  // `morph recipe review` asks for an answer here; when it is given in one tab, the dialog closes in the others.
+  review: async (event) => {
+    if (event.done) { if (state.review?.board === event.id && !state.review.busy) state.review = null; return; }
+    await outside.focus(event);
+    await refreshBoards();
+    const source = state.boards.find((item) => item.id === event.id);
+    if (source) openReview(source);
+  },
   recipe: () => refreshBoards(),
   // An alert was crossed, a recipe failed, or a data check started to fail. The desktop shows the same notice.
   alert: (event) => { toast(event.id === state.boardId ? event.text : `${event.title.replace(/^Morph: /, "")}: ${event.text}`, 9000); refreshBoards(); },
@@ -917,6 +926,7 @@ const History = (report) => h("div", { class: "history", role: "group", "aria-la
 // The bar has two ends. On the left, what you look at: the board's own title, which opens the list of boards.
 // On the right, what you use while you read: undo, the period, export. Everything rarer is in one menu, in words.
 const DATA_NEEDS = { stale: "A table shows old rows", alert: "An alert needs a look", waiting: "A recipe waits for you" };
+const needText = (source, mark) => { const count = waitingRecipes(source).length; return mark === "waiting" && count > 1 ? `${count} recipes wait for you` : DATA_NEEDS[mark]; };
 const openBoards = () => { const next = state.boardMenu ? null : { query: "", at: -1 }; closeSheets(); state.boardMenu = next; };
 const openMore = () => { const next = !state.moreOpen; closeSheets(); state.moreOpen = next; };
 
@@ -948,7 +958,7 @@ const TopBar = () => {
         h("button", { type: "button", class: ["btn btn--quiet", (report.range || state.ranging?.target === "board") && "is-active"], disabled: report.busy, title: "The period that the whole board shows", onClick: () => openRange("board", report.range, source.dates) }, [icon("calendar", 15), rangeLabel(report.range)]),
         state.ranging?.target === "board" ? RangePop(source.dates, report.range, (range) => applyRange(report, range), false) : null,
       ]) : null,
-      mark ? h("button", { type: "button", class: "btn btn--alert", onClick: () => { const next = !state.dataOpen; closeSheets(); state.dataOpen = next; } }, [icon("warning", 15), DATA_NEEDS[mark]]) : null,
+      mark ? h("button", { type: "button", class: "btn btn--alert", onClick: () => { if (mark === "waiting") { openReview(source); return; } const next = !state.dataOpen; closeSheets(); state.dataOpen = next; } }, [icon("warning", 15), needText(source, mark)]) : null,
       ready ? (report.busy
         ? h("button", { type: "button", class: "btn btn--primary", disabled: true }, "Export")
         : h("button", { type: "button", class: "btn btn--primary", disabled: state.exporting, onClick: () => exportBoard(report), title: "One HTML file with the board and its data. It works offline." }, "Export")) : null,
@@ -1056,7 +1066,7 @@ const MoreList = (report, ready) => {
       h("span", { class: "sheetmenu__label" }, ["Undo or redo", h("small", `Change ${report.current + 1} of ${report.versions.length}`)]),
       History(report),
     ]) : null,
-    source ? SheetItem("database", "Data", then(() => { state.dataOpen = true; }), { meta: mark ? DATA_NEEDS[mark] : source.tables?.length ? sourceMeta(source) : "No tables yet", after: mark ? h("span", { class: ["databox__dot", `is-${mark}`], "aria-hidden": "true" }) : null }) : null,
+    source ? SheetItem("database", "Data", then(() => { state.dataOpen = true; }), { meta: mark ? needText(source, mark) : source.tables?.length ? sourceMeta(source) : "No tables yet", after: mark ? h("span", { class: ["databox__dot", `is-${mark}`], "aria-hidden": "true" }) : null }) : null,
     report && ready && report.rules.length ? SheetItem("check", plural(report.rules.length, "rule"), then(() => { state.rulesOpen = true; }), { meta: "Definitions you set for this data" }) : null,
     viewport.compact && report ? (ready && !report.busy
       ? SheetItem("upload", "Export", then(() => exportBoard(report)), { meta: "One HTML file that works offline" })
@@ -1143,59 +1153,115 @@ const ago = (iso) => {
   if (minutes < 60 * 24) return `${Math.round(minutes / 60)} h ago`;
   return `${Math.round(minutes / 60 / 24)} d ago`;
 };
-// A recipe needs the person once: the popover shows its whole command, folder and schedule, and Approve
-// sends the hash of exactly that command. A changed command shows as not approved again.
-const recipeCall = async (source, recipe, action, body = {}) => {
-  const response = await fetch(`/api/boards/${encodeURIComponent(source.id)}/recipes/${encodeURIComponent(recipe.id)}${action ? `/${action}` : ""}`, { method: action ? "POST" : "DELETE", body: JSON.stringify(body) });
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok) toast(result.error || result.recipe?.lastError || "The recipe did not change.");
+// A recipe needs the person once. Approve sends the hash of exactly the command on the screen, so a command that
+// changed since then is refused by the server.
+const recipeCall = async (source, recipe, action, body = {}, quiet = false) => {
+  const response = await fetch(`/api/boards/${encodeURIComponent(source.id)}/recipes/${encodeURIComponent(recipe.id)}${action ? `/${action}` : ""}`, { method: action ? "POST" : "DELETE", body: JSON.stringify(body) }).catch(() => null);
+  const result = await response?.json().catch(() => ({})) ?? {};
+  if (quiet) return Boolean(response?.ok);
+  if (!response?.ok) toast(result.error || result.recipe?.lastError || "The recipe did not change.");
   await refreshBoards();
-  return response.ok;
+  return Boolean(response?.ok);
 };
-// Approval happens in Morph's own dialog, not window.confirm: the browser may cut a long text there. The
-// dialog shows the whole command with no height limit, written so hidden characters show as \xNN.
-const approveRecipe = (source, recipe) => { state.approving = { board: source.id, recipe: recipe.id }; state.dataOpen = false; };
+// Approval happens in Morph's own dialog, not window.confirm: the browser may cut a long text there. One dialog
+// shows every recipe that waits, each command whole, written so hidden characters show as \xNN. It holds a copy of the
+// recipes as they were when it opened: what the person reads never changes under their eyes, and never under a click.
+let armTimer = 0;
+const openReview = (source, only = null) => {
+  const recipes = waitingRecipes(source).filter((recipe) => !only || recipe.id === only).map((recipe) => ({ ...recipe }));
+  closeSheets();
+  if (!recipes.length) { state.review = null; return; }
+  const key = (list) => list.map((recipe) => `${recipe.id}:${recipe.hash}:${recipe.every}:${recipe.format}`).join();
+  if (state.review?.board === source.id && key(state.review.recipes) === key(recipes)) return;
+  // The command line can open this dialog while the person clicks elsewhere: that click must not approve.
+  state.review = { board: source.id, name: source.name, recipes, off: {}, armed: false, busy: false };
+  clearTimeout(armTimer);
+  armTimer = setTimeout(() => { if (state.review) state.review.armed = true; }, 800);
+};
+// The command line (morph recipe review) waits for the answer, also when the answer is no.
+const endReview = () => {
+  const review = state.review;
+  state.review = null;
+  if (review) fetch(`/api/boards/${encodeURIComponent(review.board)}/recipes/review/done`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }).catch(() => {});
+};
+const approveReviewed = async () => {
+  const review = state.review;
+  if (!review?.armed || review.busy) return;
+  review.busy = true;
+  const picked = review.recipes.filter((recipe) => !review.off[recipe.id]);
+  const refused = [];
+  for (const recipe of picked) if (!(await recipeCall({ id: review.board }, recipe, "approve", { hash: recipe.hash }, true))) refused.push(recipe.table);
+  await refreshBoards();
+  if (refused.length) toast(`Not approved: ${refused.join(", ")}. The command changed since it was shown, or the server did not answer. Review it again.`, 9000);
+  else toast(`${plural(picked.length, "recipe")} approved. The first run starts now.`);
+  if (state.review === review) endReview();
+};
 const HIDDEN = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
 const visible = (text) => [...String(text)].map((char) => (char === "\n" || char === "\t" || !HIDDEN.test(char) ? char : `\\u{${char.codePointAt(0).toString(16)}}`)).join("");
-const ApproveDialog = () => {
-  const source = state.boards.find((board) => board.id === state.approving?.board);
-  const recipe = source?.recipes?.find((item) => item.id === state.approving.recipe);
-  if (!recipe) return null;
-  const lines = recipe.command.split("\n").length;
-  const close = () => { state.approving = null; };
-  return h("div", { class: "modal", onPointerdown: (event) => { if (event.target === event.currentTarget) close(); } }, h("div", { class: "modal__box", role: "dialog", "aria-modal": "true", "aria-label": "Approve this recipe" }, [
-    h("h3", { class: "modal__title" }, `Approve the recipe for ${recipe.table}?`),
-    h("p", { class: "modal__text" }, `This command runs every ${recipe.every} on this computer with your rights, until you remove the recipe. Read all of it.`),
-    h("div", { class: "modal__label" }, `Command · ${lines} ${lines === 1 ? "line" : "lines"} · ${recipe.command.length} characters`),
-    h("pre", { class: "modal__command" }, visible(recipe.command)),
-    h("dl", { class: "modal__facts" }, [
-      h("dt", "Folder"), h("dd", visible(recipe.cwd)),
-      h("dt", "Schedule"), h("dd", `every ${recipe.every}`),
-      h("dt", "Output"), h("dd", `${recipe.format}, ${recipe.mode === "append" ? "added to" : "replaces"} table ${recipe.table}`),
-      h("dt", "Board"), h("dd", source.name),
+const recipeFacts = (recipe) => `every ${recipe.every} · ${recipe.format}, ${recipe.mode === "append" ? "adds to" : "replaces"} the table`;
+const ReviewItem = (review, { recipe, own }, several, members) => h("div", { class: ["review__item", review.off[recipe.id] && "is-off"], key: recipe.id }, [
+  h(several ? "label" : "div", { class: "review__head" }, [
+    several ? h("input", { type: "checkbox", checked: !review.off[recipe.id], disabled: review.busy, onChange: (event) => { review.off[recipe.id] = !event.target.checked; } }) : null,
+    h("span", { class: "review__words" }, [
+      h("span", { class: "review__name" }, recipe.table),
+      h("span", { class: "review__facts" }, `${recipeFacts(recipe)}${recipe.approval === "changed" ? " · changed since you approved it" : ""}`),
     ]),
-    h("div", { class: "modal__actions" }, [
-      h("button", { type: "button", class: "btn", onClick: close, onVnodeMounted: (vnode) => vnode.el.focus() }, "Cancel"),
-      h("button", { type: "button", class: "btn btn--primary", onClick: () => { close(); recipeCall(source, recipe, "approve", { hash: recipe.hash }); } }, "Approve and run"),
+  ]),
+  members.length > 1
+    ? own.length ? own.map(({ line, text }, at) => {
+      const [before, different, after] = markDifference(text, members.filter((member) => member.recipe !== recipe).map((member) => member.own[at].text));
+      return h("pre", { class: "modal__command", key: line }, [h("span", { class: "review__line" }, `line ${line}`), visible(before), different ? h("mark", { class: "review__mark" }, visible(different)) : null, visible(after)]);
+    }) : h("p", { class: "review__facts" }, "Exactly the shared command.")
+    : h("pre", { class: "modal__command" }, visible(recipe.command)),
+]);
+const ReviewDialog = () => {
+  const review = state.review;
+  const several = review.recipes.length > 1;
+  const picked = review.recipes.filter((recipe) => !review.off[recipe.id]).length;
+  const title = several ? `Approve ${review.recipes.length} recipes?` : `Approve the recipe for ${review.recipes[0].table}?`;
+  return h("div", { class: "modal", onPointerdown: (event) => { if (event.target === event.currentTarget && !review.busy) endReview(); } }, h("div", { class: "modal__box review", role: "dialog", "aria-modal": "true", "aria-label": title }, [
+    h("h3", { class: "modal__title" }, title),
+    h("div", { class: "review__body", tabindex: 0, "aria-label": "Commands" }, [
+    h("p", { class: "modal__text" }, `${several ? "These commands run" : "This command runs"} on a timer on this computer with your rights, until you remove the ${several ? "recipes" : "recipe"}. Read ${several ? "each one" : "all of it"} before you approve. Board: ${review.name}.`),
+    groupRecipes(review.recipes).map((group, index) => h("section", { class: "review__group", key: index }, [
+      group.members.length > 1 ? [
+        h("div", { class: "modal__label" }, `The same in ${group.members.map((member) => member.recipe.table).join(", ")}`),
+        h("pre", { class: "modal__command" }, group.lines.map((line, at) => [at ? "\n" : "", line === null ? h("span", { class: "review__gap" }, `line ${at + 1} differs: see each table below`) : visible(line)])),
+      ] : null,
+      group.members.map((member) => ReviewItem(review, member, several, group.members)),
+      h("div", { class: "review__facts" }, `Runs in ${visible(group.cwd)}`),
+    ])),
+    ]),
+    h("div", { class: "modal__actions review__actions" }, [
+      h("button", { type: "button", class: "btn", disabled: review.busy, onClick: endReview, onVnodeMounted: (vnode) => vnode.el.focus({ preventScroll: true }) }, "Cancel"),
+      h("button", { type: "button", class: "btn btn--primary", disabled: !review.armed || review.busy || !picked, onClick: approveReviewed }, review.busy ? "Approving…" : several ? `Approve ${picked} and run` : "Approve and run"),
     ]),
   ]));
 };
 const removeRecipe = (source, recipe) => {
   if (window.confirm(`Remove the recipe for ${recipe.table}? The table keeps its last rows.`)) recipeCall(source, recipe, "");
 };
-const APPROVAL = { approved: "Approved", unapproved: "Not approved yet: it does not run", changed: "Changed since its approval: it does not run" };
-const RecipeView = (source, recipe) => h("div", { class: ["recipe", recipe.approval !== "approved" && "is-waiting", recipe.stale && "is-stale"] }, [
-  h("pre", { class: "recipe__command" }, visible(recipe.command)),
-  h("span", { class: "recipe__meta" }, `every ${recipe.every} · ${recipe.format}, ${recipe.mode} · in ${recipe.cwd}`),
-  h("span", { class: "recipe__meta" }, recipe.approval === "approved" ? `Approved in the ${recipe.approvedBy === "cli" ? "terminal" : "page"} ${ago(recipe.approvedAt)}` : APPROVAL[recipe.approval]),
-  recipe.lastRun ? h("span", { class: ["recipe__meta", recipe.lastError && "recipe__error"] }, recipe.lastError ? `Last run failed ${ago(recipe.lastRun)}, so the table keeps its old rows: ${recipe.lastError}` : `Last run ${ago(recipe.lastRun)} · ${rowsText(recipe.rows ?? 0)}`) : null,
-  h("div", { class: "recipe__actions" }, [
-    recipe.approval === "approved"
-      ? h("button", { type: "button", class: "btn btn--sm", onClick: () => recipeCall(source, recipe, "run") }, "Run now")
-      : h("button", { type: "button", class: "btn btn--sm btn--primary", onClick: () => approveRecipe(source, recipe) }, "Approve…"),
-    h("button", { type: "button", class: "btn btn--sm", onClick: () => removeRecipe(source, recipe) }, "Remove"),
-  ]),
-]);
+const APPROVAL = { unapproved: "Not approved yet: it does not run", changed: "Changed since its approval: it does not run" };
+// An approved recipe is one quiet line; its command and buttons open on a click. One that waits or fails says so at once.
+const RecipeView = (source, recipe) => {
+  const key = `${source.id}/${recipe.id}`, waiting = recipe.approval !== "approved", open = state.recipeOpen === key;
+  if (!waiting && !recipe.stale && !open) return null;
+  return h("div", { class: ["recipe", waiting && "is-waiting", recipe.stale && "is-stale"] }, [
+    waiting ? h("span", { class: "recipe__meta" }, APPROVAL[recipe.approval]) : null,
+    open ? [
+      h("pre", { class: "recipe__command" }, visible(recipe.command)),
+      h("span", { class: "recipe__meta" }, `${recipe.format}, ${recipe.mode} · in ${recipe.cwd}`),
+      waiting ? null : h("span", { class: "recipe__meta" }, `Approved in the ${recipe.approvedBy === "cli" ? "terminal" : "page"} ${ago(recipe.approvedAt)}`),
+    ] : null,
+    recipe.lastRun && (open || recipe.lastError) ? h("span", { class: ["recipe__meta", recipe.lastError && "recipe__error"] }, recipe.lastError ? `Last run failed ${ago(recipe.lastRun)}, so the table keeps its old rows: ${recipe.lastError}` : `Last run ${ago(recipe.lastRun)} · ${rowsText(recipe.rows ?? 0)}`) : null,
+    h("div", { class: "recipe__actions" }, [
+      waiting
+        ? h("button", { type: "button", class: "btn btn--sm", onClick: () => openReview(source, recipe.id) }, "Review…")
+        : h("button", { type: "button", class: "btn btn--sm", onClick: () => recipeCall(source, recipe, "run") }, "Run now"),
+      h("button", { type: "button", class: "btn btn--sm", onClick: () => removeRecipe(source, recipe) }, "Remove"),
+    ]),
+  ]);
+};
 // An alert is added from the terminal or by Claude; the page shows its state and can remove it.
 const removeAlert = async (source, alert) => {
   if (!window.confirm(`Remove the alert "${alert.name}"?`)) return;
@@ -1211,20 +1277,28 @@ const AlertView = (source, alert) => h("div", { class: "datapop__item", key: `al
 // A healthy board shows a plain button; a stale table, a crossed alert or a recipe that waits for approval adds one dot.
 const dataMark = (source) => {
   const recipes = source?.recipes || [];
-  return recipes.some((recipe) => recipe.stale) ? "stale" : (source?.alerts || []).some((alert) => alert.state !== "ok") ? "alert" : recipes.some((recipe) => recipe.approval !== "approved") ? "waiting" : null;
+  return recipes.some((recipe) => recipe.stale) ? "stale" : (source?.alerts || []).some((alert) => alert.state !== "ok") ? "alert" : waitingRecipes(source).length ? "waiting" : null;
 };
 const DataPop = (source) => {
   const recipes = source.recipes || [];
   const names = [...(source.tables || []).map((table) => table.name), ...recipes.map((recipe) => recipe.table).filter((name) => !(source.tables || []).some((table) => table.name === name))];
+  // Tables whose recipe waits come first, so nothing that needs the person is below the fold.
+  const waiting = waitingRecipes(source);
+  const waits = (name) => waiting.some((recipe) => recipe.table === name);
+  names.sort((a, b) => Number(waits(b)) - Number(waits(a)));
   return h("div", { class: "rangepop datapop", role: "dialog", "aria-label": "Data of this board" }, [
+      waiting.length ? h("div", { class: "datapop__waiting" }, [
+        h("span", waiting.length > 1 ? `${waiting.length} recipes wait for you` : "A recipe waits for you"),
+        h("button", { type: "button", class: "btn btn--sm btn--primary", onClick: () => openReview(source) }, waiting.length > 1 ? "Review all" : "Review"),
+      ]) : null,
       names.length
         ? h("div", { class: "datapop__list" }, names.map((name) => {
           const table = (source.tables || []).find((item) => item.name === name);
           const origin = source.origins?.[name];
           const recipe = recipes.find((item) => item.table === name);
           return h("div", { class: "datapop__item", key: name }, [
-            h("span", { class: "datapop__name" }, [name, recipe?.stale ? h("span", { class: "datapop__stale" }, "stale") : null]),
-            h("span", { class: "datapop__meta" }, [table ? rowsText(table.rows) : "no rows yet", origin ? ` · ${ORIGINS[origin.kind] || origin.kind}${origin.from && !["pushed", "recipe"].includes(origin.kind) ? ` ${origin.from}` : ""} · ${ago(origin.at)}` : ""]),
+            h("span", { class: "datapop__name" }, [recipe ? h("button", { type: "button", class: "datapop__open", "aria-expanded": state.recipeOpen === `${source.id}/${recipe.id}`, title: "Show the recipe", onClick: (event) => { const key = `${source.id}/${recipe.id}`; state.recipeOpen = state.recipeOpen === key ? null : key; const row = event.currentTarget.closest(".datapop__item"); nextTick(() => row.scrollIntoView({ block: "nearest" })); } }, [name, icon("chevron", 12)]) : name, recipe?.stale ? h("span", { class: "datapop__stale" }, "stale") : null]),
+            h("span", { class: "datapop__meta" }, [table ? rowsText(table.rows) : "no rows yet", origin ? ` · ${ORIGINS[origin.kind] || origin.kind}${origin.from && !["pushed", "recipe"].includes(origin.kind) ? ` ${origin.from}` : ""} · ${ago(origin.at)}` : "", recipe ? ` · every ${recipe.every}` : ""]),
             origin?.note ? h("span", { class: "datapop__meta datapop__note" }, `Read by Claude: ${origin.note}`) : null,
             recipe ? RecipeView(source, recipe) : null,
             origin?.kind === "lookup" && table ? h("div", { class: "recipe__actions" }, h("button", { type: "button", class: "btn btn--sm", onClick: () => editTable(source, name) }, [icon("pencil", 12), "Edit"])) : null,
@@ -1990,6 +2064,7 @@ const App = {
       const preferred = meta.boards.find((source) => source.id === last) || meta.boards.find((source) => source.app);
       const asked = meta.boards.find((source) => source.id === fromUrl?.board);
       if (asked || preferred) selectBoard(asked || preferred);
+      if (asked && fromUrl.review && !SHOT) openReview(asked);
     });
     let depth = 0;
     window.addEventListener("dragenter", (event) => { if (event.dataTransfer?.types.includes("Files")) { depth += 1; state.dragging = true; } });
@@ -2019,7 +2094,7 @@ const App = {
       if (event.key === "Escape") {
         // Esc first closes an open popover or field; with none open, it zooms out.
         const report = currentReport();
-        if (state.approving) { state.approving = null; return; }
+        if (state.review) { if (!state.review.busy) endReview(); return; }
         if (state.editing) { state.editing = null; return; }
         if (state.moreOpen || state.blockMenu || state.boardMenu) { closeSheets(); return; }
         if (state.rulesOpen) { state.rulesOpen = false; return; }
@@ -2056,7 +2131,7 @@ const App = {
         h(Transition, { name: "island" }, () => (report && !state.creating ? Island(report) : null)),
         h(Transition, { name: "tray" }, () => (report && (report.versions.length || report.asking) && !state.creating && !(state.picker && state.picker.boardId === state.boardId) ? Composer(report) : null)),
         h(Transition, { name: "code" }, () => (state.showCode && report ? CodeDrawer(report) : null)),
-        state.approving ? ApproveDialog() : null,
+        state.review ? ReviewDialog() : null,
         state.editing ? EditDialog() : null,
         state.toast ? h("div", { class: "toast", role: "status" }, state.toast) : null,
         state.dragging && report && !state.creating ? h("div", { class: "drop" }, h("div", { class: "drop__box" }, [icon("upload", 22), h("strong", "Drop the file"), h("span", "A new file gets a new board. A newer version of a board's file updates that board.")])) : null,

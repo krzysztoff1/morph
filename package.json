@@ -45,6 +45,7 @@
     "web/markdown.js",
     "web/render.js",
     "web/replay.js",
+    "web/review.js",
     "web/sandbox-runtime.js",
     "web/slash.js",
     "web/store.js",

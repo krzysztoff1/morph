@@ -31,7 +31,8 @@ terminal (`morph config set rights full` asks you to type "yes") or with `MORPH_
 your token and has the rights you give that session.
 
 **Recipes need your approval.** A recipe is a shell command that runs with your rights on a timer. Morph
-runs it only after you approve it in the page or by typing `morph recipe approve` in a terminal. A board
+runs it only after you approve it in the page or by typing `morph recipe approve` in a terminal. `morph recipe review`
+shows every recipe that waits in one dialog and waits for your click; it cannot approve by itself. A board
 turn cannot add or approve one. If the command, its folder or its mode changes, it needs approval again.
 
 **Programs and SQL.** A board's program runs in a sandboxed iframe with no network. SQL runs read-only, with
