@@ -33,6 +33,13 @@ using morph" is enough. If something does not work, run `bunx @krzysztoff1/morph
 
 ## What you can do
 
+[![A grid of Morph blocks. Sentences such as "Count them by year", "as bars" and "add a magnitude slider" are typed into single blocks, and only those blocks change.](docs/blocks.webp)](docs/blocks.mp4)
+
+*Each sentence changes one block, and the others keep going. This is an animation in the style of Morph, not a screen
+recording: the model needs seconds to a minute for each change. [Watch it at 60 fps](docs/blocks.mp4). The numbers are
+real: NASA and The Meteoritical Society, USGS, Launch Library 2 (The Space Devs) and
+[f1db](https://github.com/f1db/f1db) (CC BY 4.0).*
+
 - **Change one block.** Say "show this by week" or "top 5 only". The other blocks keep their state, so a filter stays
   set and a replay keeps playing.
 - **Bring any data file.** Morph reads CSV, TSV, JSON, Parquet, SQLite and DuckDB by itself. For anything else, such as

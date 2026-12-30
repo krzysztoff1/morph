@@ -1,6 +1,6 @@
 // Everything on this page is drawn on a grid of dots.
 (async () => {
-  const INK = "#26112f", LEAF = "#1fb873", LILAC = "#cbb8ff", PAPER = "#f7f4ff", SPARK = "#ff7a2f", BUTTER = "#ffe58a", SKY = "#a9e8ff";
+  const INK = "#26112f", LEAF = "#1fb873", LILAC = "#cbb8ff", PAPER = "#f7f4ff", SPARK = "#ff7a2f", BUTTER = "#ffe58a", SKY = "#a9e8ff", DATA = "#6d45db";
   const SKINS = [LILAC, BUTTER, SKY, "#ffc2a3", PAPER];
   const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map((v) => (v + 0.5) / 16);
   const bayer = (i, j) => BAYER[(j & 3) * 4 + (i & 3)];
@@ -215,7 +215,7 @@
       creature() {
         const p = Math.min((W * 0.86) / SMALL.cols, (H * 0.98) / SMALL.rows), x0 = (W - SMALL.cols * p) / 2, y0 = (H - SMALL.rows * p) / 2, l = Math.hypot(0.45, 0.75, 0.5);
         const list = [...SMALL.cells].sort((a, b) => a.i - b.i || a.j - b.j);
-        return { dots: falls.map((f, k) => { const d = list[k], eye = eyeColour(d.i + 0.5 - SMALL.eye[0], d.j + 0.5 - SMALL.eye[1], SMALL.eye[2] * 1.35, -0.8, -0.3, PAPER); return { x: x0 + (d.i + 0.5) * p, y: y0 + (d.j + 0.5) * p, r: p * 0.45, colour: eye || (tone(d, -0.45 / l, 0.75 / l, 0.5 / l) > bayer(d.i, d.j) ? PAPER : INK) }; }), labels: [] };
+        return { dots: falls.map((f, k) => { const d = list[k], eye = eyeColour(d.i + 0.5 - SMALL.eye[0], d.j + 0.5 - SMALL.eye[1], SMALL.eye[2] * 1.35, -0.8, -0.3, PAPER); return { x: x0 + (d.i + 0.5) * p, y: y0 + (d.j + 0.5) * p, r: p * 0.45, colour: (eye === PAPER ? LEAF : eye) || (tone(d, -0.45 / l, 0.75 / l, 0.5 / l) > bayer(d.i, d.j) ? LILAC : INK) }; }), labels: [] };
       },
       map() {
         const p = Math.min(W * (small() ? 1 : 0.97) / LC, H / (LR - 4)), x0 = (W - LC * p) / 2, y0 = (H - LR * p) / 2 + p * 2;
@@ -260,7 +260,7 @@
     build.words = () => {
       const parts = words.split(/\s+/), lines = [""], longest = small() ? 9 : 15;
       for (const part of parts) { if (lines.at(-1) && (lines.at(-1) + " " + part).length > longest) lines.push(part); else lines[lines.length - 1] = (lines.at(-1) + " " + part).trim(); }
-      const pad = document.createElement("canvas"), g = pad.getContext("2d", { willReadFrequently: true }), font = '700 100px "Hedvig Sans", "Apple Color Emoji", sans-serif'; g.font = font;
+      const pad = document.createElement("canvas"), g = pad.getContext("2d", { willReadFrequently: true }), font = '700 100px Geist, "Apple Color Emoji", sans-serif'; g.font = font;
       const wide = Math.max(...lines.map((l) => g.measureText(l).width), 40) + 16, high = lines.length * 104 + 24; pad.width = wide; pad.height = high;
       g.font = font; g.textAlign = "center"; g.lineWidth = 5; g.lineJoin = "round"; lines.forEach((l, i) => { g.fillText(l, wide / 2, 86 + i * 104); g.strokeText(l, wide / 2, 86 + i * 104); });
       const px = g.getImageData(0, 0, pad.width, pad.height).data, pick = (q) => { const out = []; for (let y = q / 2; y < high; y += q) for (let x = q / 2; x < wide; x += q) if (px[(Math.floor(y) * pad.width + Math.floor(x)) * 4 + 3] > 110) out.push([x, y]); return out; };
@@ -272,9 +272,9 @@
     const draw = (t) => {
       const f = fit(canvas), c = f.c; if (f.w !== W || f.h !== H || !to) { W = f.w; H = f.h; to = build[scene](); from = null; began = -1e6; }
       push.step(t); const age = still.matches ? 9 : (t - began) / 1000, now = place(t), b = inks(); now.forEach((d, i) => { d.x += push.ox[i]; d.y += push.oy[i]; }); c.clearRect(0, 0, W, H);
-      if (to.land) { const { p, x0, y0 } = to.land, g = inks(); for (let j = 0; j < LR; j++) for (let i = 0; i < LC; i++) if (land[j][i] === "1") g.dot("#a48be6", x0 + (i + 0.5) * p, y0 + (j + 0.5) * p, p * 0.27); c.globalAlpha = clamp(age * 1.4); g.fill(c); c.globalAlpha = 1; }
+      if (to.land) { const { p, x0, y0 } = to.land, g = inks(); for (let j = 0; j < LR; j++) for (let i = 0; i < LC; i++) if (land[j][i] === "1") g.dot("#b9abc6", x0 + (i + 0.5) * p, y0 + (j + 0.5) * p, p * 0.27); c.globalAlpha = clamp(age * 1.4); g.fill(c); c.globalAlpha = 1; }
       now.forEach((d) => { if (d.r > 0.05) b.dot(d.colour, d.x, d.y, d.r); }); b.fill(c);
-      c.globalAlpha = clamp((age - 1) * 3); c.fillStyle = INK; for (const l of to.labels) { c.font = l.big ? '40px "Hedvig Serif"' : '15px "Hedvig Sans"'; c.textAlign = l.align; c.fillText(l.text, l.x, l.y); } c.globalAlpha = 1;
+      c.globalAlpha = clamp((age - 1) * 3); c.fillStyle = INK; for (const l of to.labels) { c.font = l.big ? '500 38px Geist' : '15px Geist'; c.textAlign = l.align; c.fillText(l.text, l.x, l.y); } c.globalAlpha = 1;
       if (hover !== null && age > 1.3) { const d = now[hover]; c.strokeStyle = SPARK; c.lineWidth = 3; c.beginPath(); c.arc(d.x, d.y, d.r + 4, 0, TAU); c.stroke(); }
       return age < 1.7 || push.awake;
     };
@@ -315,7 +315,7 @@
     const fifties = [[1800, 1849], [1850, 1899], [1900, 1949], [1950, 1999], [2000, 2013]].map(([a, b]) => [a, b, falls.filter((f) => f.year >= a && f.year <= b).length]);
     const masses = falls.filter((f) => f.mass).map((f) => f.mass).sort((a, b) => a - b), median = (masses[masses.length / 2 - 1] + masses[masses.length / 2]) / 2, total = masses.reduce((a, b) => a + b, 0);
     const lattice = (w, h, p) => { const cols = Math.floor(w / p), rows = Math.floor(h / p); return { cols, rows, x: (i) => (w - cols * p) / 2 + (i + 0.5) * p, y: (j) => h - (rows - j - 0.5) * p }; };
-    const label = (c, text, x, y, align = "center", colour = INK) => { c.font = '15px "Hedvig Sans"'; c.fillStyle = colour; c.textAlign = align; c.fillText(text, x, y); };
+    const label = (c, text, x, y, align = "center", colour = INK) => { c.font = '15px Geist'; c.fillStyle = colour; c.textAlign = align; c.fillText(text, x, y); };
     const blocks = {
       replay: {
         mode: "all", modes: { all: ["Falls, year by year", "Every fall since 1800, playing", "Show all falls again"], iron: ["Iron falls, year by year", "Only iron meteorites, still playing", "Only the iron ones"] },
@@ -323,9 +323,9 @@
         draw(c, w, h, k, t) {
           if (this.held) { /* the person holds the slider */ } else if (!still.matches) { this.year += Math.min(60, t - (this.last || t)) / 1000 * 14; if (this.year > 2030) this.year = 1800; } else if (!this.moved) this.year = 2013; this.last = t; if (!this.held) this.slider.value = Math.min(2013, this.year);
           const year = Math.min(2013, Math.floor(this.year)), p = Math.min(w / LC, h / (LR - 14)), x0 = (w - LC * p) / 2, y0 = 0, b = inks(), iron = this.mode === "iron";
-          for (let j = 0; j < LR; j++) for (let i = 0; i < LC; i++) if (land[j][i] === "1") b.dot("#5b3a6b", x0 + (i + 0.5) * p, y0 + (j + 0.5) * p, p * 0.32); b.fill(c);
-          const g = inks(); let n = 0; falls.forEach((f, i) => { if (f.year < 1800 || f.year > year || (iron && f.kind !== 1)) return; n++; const age = this.year - f.year, r = p * (iron ? 1.100 : 0.6) + p * 3 * clamp(1 - age / 7) ** 2; g.dot(age < 4 ? SPARK : LILAC, x0 + (spots[i][0] + 0.5) * p, y0 + (spots[i][1] + 0.5) * p, r); }); g.fill(c);
-          this.big.textContent = year; label(c, `${num(n)} ${n === 1 ? "fall" : "falls"} so far`, w, h - 6, "right", PAPER);
+          for (let j = 0; j < LR; j++) for (let i = 0; i < LC; i++) if (land[j][i] === "1") b.dot("#c9bfd3", x0 + (i + 0.5) * p, y0 + (j + 0.5) * p, p * 0.32); b.fill(c);
+          const g = inks(); let n = 0; falls.forEach((f, i) => { if (f.year < 1800 || f.year > year || (iron && f.kind !== 1)) return; n++; const age = this.year - f.year, r = p * (iron ? 1.100 : 0.6) + p * 3 * clamp(1 - age / 7) ** 2; g.dot(age < 4 ? SPARK : DATA, x0 + (spots[i][0] + 0.5) * p, y0 + (spots[i][1] + 0.5) * p, r); }); g.fill(c);
+          this.big.textContent = year; label(c, `${num(n)} ${n === 1 ? "fall" : "falls"} so far`, w, h - 6, "right");
         },
       },
       count: {
@@ -334,11 +334,11 @@
           const b = inks(), base = h - 26;
           if (this.mode === "line") {
             const p = 7, g = lattice(w, base, p), max = 96, y = (v) => 14 + (1 - v / max) * (base - 14), x = (i) => 8 + i * (w - 16) / 21, at = (px) => { const v = clamp((px - 8) / (w - 16) * 21, 0, 21), i = Math.min(20, Math.floor(v)); return y(mix(decades[i], decades[i + 1], v - i)); };
-            for (let j = 0; j < g.rows; j++) for (let i = 0; i < g.cols * k; i++) { const px = g.x(i), py = g.y(j), d = (py - at(px)) / p; if (Math.abs(d) < 1.150) b.dot(INK, px, py, p * 0.46); else if (d > 0) b.dot(LEAF, px, py, p * (0.44 - 0.3 * clamp((py - at(px)) / (base - at(px))))); }
+            for (let j = 0; j < g.rows; j++) for (let i = 0; i < g.cols * k; i++) { const px = g.x(i), py = g.y(j), d = (py - at(px)) / p; if (Math.abs(d) < 1.150) b.dot(DATA, px, py, p * 0.46); else if (d > 0) b.dot(LILAC, px, py, p * (0.44 - 0.3 * clamp((py - at(px)) / (base - at(px))))); }
             b.fill(c); if (k === 1) { c.fillStyle = SPARK; c.beginPath(); const q = this.hover ?? 13, left = q > 4; c.arc(x(q), y(decades[q]), 8, 0, TAU); c.fill(); label(c, `${decades[q]} in the ${1800 + q * 10}s`, x(q) + (left ? -16 : 16), y(decades[q]) - 4, left ? "right" : "left"); }
           } else {
             const list = this.mode === "fifty" ? fifties.map((f) => f[2]) : decades, max = Math.max(...list), wide = w / list.length, dots = list.map((v) => Math.round(v / 2)), across = this.mode === "fifty" ? Math.max(4, Math.ceil(Math.sqrt(Math.max(...dots) * wide / (base - 30)))) : 2, p = Math.min(wide * 0.86 / across, (base - 26) / Math.ceil(Math.max(...dots) / across));
-            list.forEach((v, i) => { const x0 = wide * (i + 0.5) - across * p / 2; for (let n = 0; n < dots[i] * k; n++) b.dot((this.hover === undefined ? v === max : i === this.hover) ? SPARK : INK, x0 + (n % across + 0.5) * p, base - (Math.floor(n / across) + 0.5) * p, p * 0.45); }); b.fill(c);
+            list.forEach((v, i) => { const x0 = wide * (i + 0.5) - across * p / 2; for (let n = 0; n < dots[i] * k; n++) b.dot((this.hover === undefined ? v === max : i === this.hover) ? SPARK : DATA, x0 + (n % across + 0.5) * p, base - (Math.floor(n / across) + 0.5) * p, p * 0.45); }); b.fill(c);
             if (k === 1) list.forEach((v, i) => { if ((this.hover === undefined ? v === max : i === this.hover) || this.mode === "fifty") label(c, v, wide * (i + 0.5), base - Math.ceil(dots[i] / across) * p - 8); });
             if (this.mode === "fifty") fifties.forEach(([a], i) => label(c, a, wide * (i + 0.5), h - 4));
           }
@@ -363,13 +363,13 @@
       share: {
         mode: "hundred", modes: { hundred: ["What a hundred falls are made of", "One dot is 1% of the falls, rounded", "As a hundred dots"], bars: ["Falls by material", "Number of falls", "Count them instead"] },
         draw(c, w, h, k) {
-          const n = [0, 1, 2].map((q) => falls.filter((f) => f.kind === q || (q === 0 && f.kind === 3)).length), colours = [INK, SPARK, PAPER], names = ["Stone", "Iron", "Stony-iron"], b = inks();
+          const n = [0, 1, 2].map((q) => falls.filter((f) => f.kind === q || (q === 0 && f.kind === 3)).length), colours = [DATA, SPARK, LEAF], names = ["Stone", "Iron", "Stony-iron"], b = inks();
           if (this.mode === "hundred") {
             const cols = w < 520 ? 10 : 20, rows = Math.ceil(100 / cols), p = Math.min((h - 34) / rows, w / cols), pc = n.map((v) => Math.round(v / N * 100)); pc[0] = 100 - pc[1] - pc[2]; const top = Math.max(0, (h - 34 - rows * p) / 2);
             for (let i = 0; i < 100 * k; i++) b.dot(colours[i < pc[0] ? 0 : i < pc[0] + pc[1] ? 1 : 2], (Math.floor(i / rows) + 0.5) * p, top + (i % rows + 0.5) * p, p * 0.42); b.fill(c);
             let x = 0; names.forEach((s, q) => { c.fillStyle = colours[q]; c.beginPath(); c.arc(x + 7, h - 9, 7, 0, TAU); c.fill(); label(c, `${s} ${pc[q]}%`, x + 21, h - 4, "left"); x += c.measureText(`${s} ${pc[q]}%`).width + 44; });
           } else {
-            const p = 9, room = w - 150; n.forEach((v, q) => { const y = h * (q + 0.5) / 3, long = Math.max(2, Math.round(v / n[0] * room / p)); for (let i = 0; i < long * k; i++) for (let j = -3; j <= 3; j++) b.dot(colours[q], (i + 0.5) * p, y + 10 + j * p, p * 0.45); label(c, names[q], 0, y - 30, "left"); if (k === 1) { c.font = '34px "Hedvig Serif"'; c.fillText(num(v), long * p + 14, y + 21); } }); b.fill(c);
+            const p = 9, room = w - 150; n.forEach((v, q) => { const y = h * (q + 0.5) / 3, long = Math.max(2, Math.round(v / n[0] * room / p)); for (let i = 0; i < long * k; i++) for (let j = -3; j <= 3; j++) b.dot(colours[q], (i + 0.5) * p, y + 10 + j * p, p * 0.45); label(c, names[q], 0, y - 30, "left"); if (k === 1) { c.font = '500 30px Geist'; c.fillText(num(v), long * p + 14, y + 21); } }); b.fill(c);
           }
         },
       },
@@ -410,12 +410,12 @@
   let audio = null;
   const ring = () => { try { audio ??= new AudioContext(); audio.resume(); const t = audio.currentTime; [[660, 0.09, 1.6], [1320, 0.05, 1.1], [1782, 0.035, 0.7], [2640, 0.02, 0.4]].forEach(([hz, loud, long]) => { const o = audio.createOscillator(), g = audio.createGain(); o.frequency.value = hz; g.gain.setValueAtTime(loud, t); g.gain.exponentialRampToValueAtTime(0.0001, t + long); o.connect(g).connect(audio.destination); o.start(t); o.stop(t + long); }); } catch { /* no sound here */ } };
   for (const canvas of $$("[data-thing]")) {
-    const { frames, size, things } = window.ART, raw = await unpack(things[canvas.dataset.thing]), dark = !!canvas.closest(".t-ink"), body = dark ? LILAC : INK, pale = dark ? "#5b3a6b" : canvas.closest(".t-lilac, .t-green") ? PAPER : LEAF;
+    const { frames, size, things } = window.ART, raw = await unpack(things[canvas.dataset.thing]), body = INK, pale = canvas.dataset.thing === "bell" || canvas.dataset.thing === "letter" ? LILAC : LEAF;
     const tile = canvas.closest(".tile"); let at = 0, last = 0, turning = false, stop = false, fast = 0;
     const wake = loop(canvas, (t) => {
       const dt = Math.min(60, t - last); last = t; if (turning) { at += dt / 1000 * (13 + fast); fast = Math.max(0, fast - dt * 0.05); if (at >= frames) { at = stop ? 0 : at - frames; if (stop) turning = false; } }
       const { c, w } = fit(canvas), p = w / size, f = Math.floor(at) % frames * size * size, b = inks(); c.clearRect(0, 0, w, w);
-      for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) { const v = raw[f + j * size + i]; if (!v) continue; const lit = (v - 1) / 16 > bayer(i, j); b.dot(v === 18 ? SPARK : (dark ? !lit : lit) ? pale : body, (i + 0.5) * p, (j + 0.5) * p, p * 0.46); }
+      for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) { const v = raw[f + j * size + i]; if (!v) continue; const lit = (v - 1) / 16 > bayer(i, j); b.dot(v === 18 ? SPARK : lit ? pale : body, (i + 0.5) * p, (j + 0.5) * p, p * 0.46); }
       b.fill(c); return turning;
     });
     const go = (keep) => { if (still.matches) return; stop = !keep; if (!turning) { turning = true; last = performance.now(); } wake(); };
